@@ -209,6 +209,7 @@ private:
   void ReportManagedStatus(const std::string& state, const std::string& reason = {});
   void FailManagedSession(const std::string& reason);
   void SetManagedInternalResolution(int scale);
+  void SetManagedAspectRatio(int aspect_ratio);
   void PollManagedControl();
   void OnManagedConfigChanged();
   void ReportManagedSettings();

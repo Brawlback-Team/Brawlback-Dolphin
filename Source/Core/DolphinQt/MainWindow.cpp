@@ -24,6 +24,7 @@
 #include <fmt/format.h>
 #include <picojson.h>
 
+#include <array>
 #include <cmath>
 #include <future>
 #include <optional>
@@ -1932,6 +1933,7 @@ void MainWindow::ReportManagedStatus(const std::string& state, const std::string
   status["processId"] = picojson::value(static_cast<double>(QCoreApplication::applicationPid()));
   picojson::object settings;
   settings["internalResolution"] = picojson::value(static_cast<double>(m_managed_session->internal_resolution));
+  settings["aspectRatio"] = picojson::value(static_cast<double>(m_managed_session->aspect_ratio));
   status["settings"] = picojson::value(settings);
   status["appliedControlSequence"] = picojson::value(static_cast<double>(m_managed_session->applied_control_sequence));
   m_managed_session->last_status_state = state;
@@ -1964,6 +1966,17 @@ void MainWindow::SetManagedInternalResolution(int scale)
   Config::SetCurrent(Config::GFX_EFB_SCALE, scale);
   // The client ends a session by killing the process, so this cannot wait for a clean exit.
   Config::SetBase(Config::GFX_EFB_SCALE, scale);
+  Config::Save();
+}
+
+void MainWindow::SetManagedAspectRatio(int aspect_ratio)
+{
+  // Updated first: each change below can run OnManagedConfigChanged before the next one happens.
+  m_managed_session->aspect_ratio = static_cast<u32>(aspect_ratio);
+  const AspectMode mode = static_cast<AspectMode>(aspect_ratio);
+  Config::SetCurrent(Config::GFX_ASPECT_RATIO, mode);
+  // The client ends a session by killing the process, so this cannot wait for a clean exit.
+  Config::SetBase(Config::GFX_ASPECT_RATIO, mode);
   Config::Save();
 }
 
@@ -2017,6 +2030,25 @@ void MainWindow::PollManagedControl()
                                      fmt::format("Internal Resolution: {}x", static_cast<int>(scale)));
     }
   }
+  const auto aspect_ratio = values.find("aspectRatio");
+  if (aspect_ratio != values.end() && aspect_ratio->second.is<double>())
+  {
+    const double mode = aspect_ratio->second.get<double>();
+    if (mode >= 0.0 && mode <= 5.0 && mode == std::floor(mode))
+    {
+      static constexpr std::array<const char*, 6> ASPECT_RATIO_NAMES{
+          "Auto",
+          "Force 16:9",
+          "Force 4:3",
+          "Stretch to Window",
+          "Force 19:15 (P+)",
+          "Force 69:40 (P+ Widescreen)",
+      };
+      SetManagedAspectRatio(static_cast<int>(mode));
+      OSD::AddMessage(
+          fmt::format("Aspect Ratio: {}", ASPECT_RATIO_NAMES[static_cast<size_t>(mode)]));
+    }
+  }
   ReportManagedSettings();
 }
 
@@ -2024,18 +2056,39 @@ void MainWindow::OnManagedConfigChanged()
 {
   if (!m_managed_session)
     return;
+  bool changed = false;
   const int scale = Config::Get(Config::GFX_EFB_SCALE);
   const int session_scale = static_cast<int>(m_managed_session->internal_resolution);
-  if (scale == session_scale)
-    return;
-  // The resolution hotkey has no upper limit, but the client and the Graphics window stop at 12.
-  if (scale < 0 || scale > 12)
+  if (scale != session_scale)
   {
-    Config::SetCurrent(Config::GFX_EFB_SCALE, session_scale);
-    return;
+    // The resolution hotkey has no upper limit, but the client and the Graphics window stop at 12.
+    if (scale < 0 || scale > 12)
+    {
+      Config::SetCurrent(Config::GFX_EFB_SCALE, session_scale);
+    }
+    else
+    {
+      SetManagedInternalResolution(scale);
+      changed = true;
+    }
   }
-  SetManagedInternalResolution(scale);
-  ReportManagedSettings();
+  const int aspect_ratio = static_cast<int>(Config::Get(Config::GFX_ASPECT_RATIO));
+  const int session_aspect_ratio = static_cast<int>(m_managed_session->aspect_ratio);
+  if (aspect_ratio != session_aspect_ratio)
+  {
+    // The client has no selection for the custom modes, so a session stays on one it can show.
+    if (aspect_ratio < 0 || aspect_ratio > 5)
+    {
+      Config::SetCurrent(Config::GFX_ASPECT_RATIO, static_cast<AspectMode>(session_aspect_ratio));
+    }
+    else
+    {
+      SetManagedAspectRatio(aspect_ratio);
+      changed = true;
+    }
+  }
+  if (changed)
+    ReportManagedSettings();
 }
 
 void MainWindow::ReportManagedSettings()
