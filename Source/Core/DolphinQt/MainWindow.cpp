@@ -24,6 +24,7 @@
 #include <fmt/format.h>
 #include <picojson.h>
 
+#include <cmath>
 #include <future>
 #include <optional>
 #include <utility>
@@ -153,6 +154,7 @@
 #include "UICommon/UICommon.h"
 
 #include "VideoCommon/NetPlayChatUI.h"
+#include "VideoCommon/OnScreenDisplay.h"
 
 #ifdef HAVE_XRANDR
 #include "UICommon/X11Utils.h"
@@ -1928,6 +1930,12 @@ void MainWindow::ReportManagedStatus(const std::string& state, const std::string
   status["state"] = picojson::value(state);
   status["reason"] = picojson::value(reason);
   status["processId"] = picojson::value(static_cast<double>(QCoreApplication::applicationPid()));
+  picojson::object settings;
+  settings["internalResolution"] = picojson::value(static_cast<double>(m_managed_session->internal_resolution));
+  status["settings"] = picojson::value(settings);
+  status["appliedControlSequence"] = picojson::value(static_cast<double>(m_managed_session->applied_control_sequence));
+  m_managed_session->last_status_state = state;
+  m_managed_session->last_status_reason = reason;
   if (state == "failed")
     status["errorCode"] = picojson::value("managed_session_failed");
   const std::string temporary_path = m_managed_session->status_path + ".tmp";
@@ -1947,6 +1955,97 @@ void MainWindow::ReportManagedStatus(const std::string& state, const std::string
     NOTICE_LOG_FMT(NETPLAY, "Managed launch status: {}{}", state,
                    reason.empty() ? "" : fmt::format(" ({})", reason));
   }
+}
+
+void MainWindow::SetManagedInternalResolution(int scale)
+{
+  // Updated first: each change below can run OnManagedConfigChanged before the next one happens.
+  m_managed_session->internal_resolution = static_cast<u32>(scale);
+  Config::SetCurrent(Config::GFX_EFB_SCALE, scale);
+  // The client ends a session by killing the process, so this cannot wait for a clean exit.
+  Config::SetBase(Config::GFX_EFB_SCALE, scale);
+  Config::Save();
+}
+
+void MainWindow::PollManagedControl()
+{
+  // The session has no identity to compare against until its status path has been published.
+  if (!m_managed_session || m_managed_session->status_path.empty() ||
+      !File::Exists(m_managed_session->control_path))
+  {
+    return;
+  }
+
+  // The client replaces this file atomically, so a failed read is retried by the next poll.
+  picojson::value root;
+  std::string error;
+  if (!JsonFromFile(m_managed_session->control_path, &root, &error) ||
+      !root.is<picojson::object>())
+  {
+    return;
+  }
+  const picojson::object& control = root.get<picojson::object>();
+  const auto schema_version = control.find("schemaVersion");
+  const auto match_id = control.find("matchId");
+  const auto sequence = control.find("sequence");
+  const auto settings = control.find("settings");
+  if (schema_version == control.end() || !schema_version->second.is<double>() ||
+      schema_version->second.get<double>() != 1.0 || match_id == control.end() ||
+      !match_id->second.is<std::string>() ||
+      match_id->second.get<std::string>() != m_managed_session->match_id ||
+      sequence == control.end() || !sequence->second.is<double>() || settings == control.end() ||
+      !settings->second.is<picojson::object>())
+  {
+    return;
+  }
+  const u64 control_sequence = static_cast<u64>(sequence->second.get<double>());
+  if (control_sequence <= m_managed_session->applied_control_sequence)
+    return;
+
+  // A rejected value is still acknowledged, so the report below corrects the client's display.
+  m_managed_session->applied_control_sequence = control_sequence;
+  const picojson::object& values = settings->second.get<picojson::object>();
+  const auto internal_resolution = values.find("internalResolution");
+  if (internal_resolution != values.end() && internal_resolution->second.is<double>())
+  {
+    const double scale = internal_resolution->second.get<double>();
+    if (scale >= 0.0 && scale <= 12.0 && scale == std::floor(scale))
+    {
+      SetManagedInternalResolution(static_cast<int>(scale));
+      OSD::AddMessage(scale == 0.0 ? std::string{"Internal Resolution: Auto (integral)"} :
+                      scale == 1.0 ? std::string{"Internal Resolution: Native"} :
+                                     fmt::format("Internal Resolution: {}x", static_cast<int>(scale)));
+    }
+  }
+  ReportManagedSettings();
+}
+
+void MainWindow::OnManagedConfigChanged()
+{
+  if (!m_managed_session)
+    return;
+  const int scale = Config::Get(Config::GFX_EFB_SCALE);
+  const int session_scale = static_cast<int>(m_managed_session->internal_resolution);
+  if (scale == session_scale)
+    return;
+  // The resolution hotkey has no upper limit, but the client and the Graphics window stop at 12.
+  if (scale < 0 || scale > 12)
+  {
+    Config::SetCurrent(Config::GFX_EFB_SCALE, session_scale);
+    return;
+  }
+  SetManagedInternalResolution(scale);
+  ReportManagedSettings();
+}
+
+void MainWindow::ReportManagedSettings()
+{
+  // Nothing has been published yet; the first status carries the current settings.
+  if (m_managed_session->last_status_state.empty())
+    return;
+  const std::string state = m_managed_session->last_status_state;
+  const std::string reason = m_managed_session->last_status_reason;
+  ReportManagedStatus(state, reason);
 }
 
 void MainWindow::FailManagedSession(const std::string& reason)
@@ -2106,7 +2205,7 @@ void MainWindow::StartManagedNetPlay()
     return;
   }
 
-  if (aspect_ratio < 0.0 || aspect_ratio > 5.0 || internal_resolution < 1.0 ||
+  if (aspect_ratio < 0.0 || aspect_ratio > 5.0 || internal_resolution < 0.0 ||
       internal_resolution > 12.0 ||
       (selected_video_backend != "D3D" && selected_video_backend != "D3D12" &&
        selected_video_backend != "Vulkan" && selected_video_backend != "OGL"))
@@ -2121,8 +2220,16 @@ void MainWindow::StartManagedNetPlay()
   Config::SetCurrent(Config::GFX_ASPECT_RATIO,
                      static_cast<AspectMode>(m_managed_session->aspect_ratio));
   Config::SetCurrent(Config::MAIN_GFX_BACKEND, m_managed_session->video_backend);
-  Config::SetCurrent(Config::GFX_EFB_SCALE,
-                     static_cast<int>(m_managed_session->internal_resolution));
+  SetManagedInternalResolution(static_cast<int>(internal_resolution));
+  connect(&Settings::Instance(), &Settings::ConfigChanged, this,
+          &MainWindow::OnManagedConfigChanged);
+  if (const auto control_path = read_string("control_path"))
+  {
+    m_managed_session->control_path = *control_path;
+    auto* const control_timer = new QTimer(this);
+    connect(control_timer, &QTimer::timeout, this, &MainWindow::PollManagedControl);
+    control_timer->start(200);
+  }
   NOTICE_LOG_FMT(NETPLAY,
                  "Managed launch graphics: backend={} internal_resolution={} aspect_ratio={}",
                  m_managed_session->video_backend, m_managed_session->internal_resolution,

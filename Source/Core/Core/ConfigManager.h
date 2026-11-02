@@ -121,6 +121,10 @@ struct SConfig
   // Load settings
   void LoadSettings();
 
+  // For helper runs that exit without changing settings. Saving would write back what they loaded
+  // at startup, undoing anything another process changed in the meantime.
+  void DisableSaveOnShutdown() { m_save_on_shutdown = false; }
+
   static void ResetAllSettings();
 
   // Return the permanent and somewhat globally used instance of this struct
@@ -129,6 +133,8 @@ struct SConfig
   static void Shutdown();
 
 private:
+  bool m_save_on_shutdown = true;
+
   SConfig();
   ~SConfig();
 

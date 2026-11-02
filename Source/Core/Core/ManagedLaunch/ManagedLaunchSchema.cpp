@@ -59,7 +59,7 @@ ValidationResult ValidateOptionalTypes(const picojson::object& ticket)
       "gecko_codes_path",     "wii_save_data_bin_path", "video_backend",
       "gamecube_memory_card_path", "wii_nand_path",
       "session_fingerprint",  "base_disc_path",       "replay_game_name",
-      "controller_tag",       "controller_profile",
+      "controller_tag",       "controller_profile",   "control_path",
   };
   static const std::unordered_set<std::string> bool_fields{
       "stress_test",
@@ -156,6 +156,7 @@ ValidationResult ValidateTicket(const picojson::value& root)
       "frame_boundary", "gecko_codes_path", "wii_save_data_bin_path",
       "disable_project_plus_music", "brawl_iso_path", "project_plus_sd_path", "sd_card_path",
       "game_path", "game_id", "game_revision", "game_platform", "status_path",
+      "control_path",
       "replay_output_path", "replay_input_path", "replay_path", "stress_test",
       "simulate_remote_p2", "native_stress", "stress_interval", "full_scan_benchmark",
       "full_scan_keep_tracking", "parallel_dirty_compare", "tracked_bitmap_clear",
@@ -186,7 +187,7 @@ ValidationResult ValidateTicket(const picojson::value& root)
         !HasString(ticket, "input_delay_mode") || !HasBool(ticket, "enable_deep_logging") ||
         !HasBool(ticket, "enable_netplay_replays") || !HasBool(ticket, "enable_random_inputs") ||
         !HasBool(ticket, "remote_ram_match") || !HasInteger(ticket, "aspect_ratio", 0, 5) ||
-        !HasString(ticket, "video_backend") || !HasInteger(ticket, "internal_resolution", 1, 12) ||
+        !HasString(ticket, "video_backend") || !HasInteger(ticket, "internal_resolution", 0, 12) ||
         !HasInteger(ticket, "frame_boundary", 0, 5) ||
         !HasString(ticket, "gecko_codes_path", true) ||
         !HasString(ticket, "wii_save_data_bin_path", true) ||
@@ -264,7 +265,7 @@ ValidationResult ValidateTicket(const picojson::value& root)
         !HasString(ticket, "controller_profile", true) ||
         !HasString(ticket, "replay_path") || !HasInteger(ticket, "aspect_ratio", 0, 5) ||
         !HasString(ticket, "video_backend") ||
-        !HasInteger(ticket, "internal_resolution", 1, 12) ||
+        !HasInteger(ticket, "internal_resolution", 0, 12) ||
         !HasBool(ticket, "disable_project_plus_music") ||
         !HasBool(ticket, "start_fullscreen") ||
         !HasString(ticket, "gamecube_memory_card_path", true) ||
@@ -305,7 +306,7 @@ ValidationResult ValidateTicket(const picojson::value& root)
        {std::tuple{"input_delay_override", 0.0, 60.0},
         std::tuple{"rollback_window_override", 1.0, 10.0},
         std::tuple{"frame_boundary", 0.0, 5.0}, std::tuple{"aspect_ratio", 0.0, 5.0},
-        std::tuple{"internal_resolution", 1.0, 12.0},
+        std::tuple{"internal_resolution", 0.0, 12.0},
         std::tuple{"game_revision", 0.0, 65535.0}, std::tuple{"game_platform", 0.0, 255.0},
         std::tuple{"stress_interval", 1.0, 600.0}})
   {

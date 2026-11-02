@@ -208,6 +208,10 @@ private:
   void PollManagedNetPlayReady();
   void ReportManagedStatus(const std::string& state, const std::string& reason = {});
   void FailManagedSession(const std::string& reason);
+  void SetManagedInternalResolution(int scale);
+  void PollManagedControl();
+  void OnManagedConfigChanged();
+  void ReportManagedSettings();
 
   void OnBootGameCubeIPL(DiscIO::Region region);
   void OnImportNANDBackup();
@@ -291,6 +295,10 @@ private:
     u16 game_revision = 0;
     u8 game_platform = 2;
     std::string status_path;
+    std::string control_path;
+    u64 applied_control_sequence = 0;
+    std::string last_status_state;
+    std::string last_status_reason;
     std::string replay_output_path;
     std::string replay_input_path;
     int seat = 0;
