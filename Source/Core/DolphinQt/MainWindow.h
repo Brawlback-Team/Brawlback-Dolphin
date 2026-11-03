@@ -210,6 +210,7 @@ private:
   void FailManagedSession(const std::string& reason);
   void SetManagedInternalResolution(int scale);
   void SetManagedAspectRatio(int aspect_ratio);
+  void SetManagedShaderCompilationMode(int mode);
   void PollManagedControl();
   void OnManagedConfigChanged();
   void ReportManagedSettings();
@@ -317,6 +318,7 @@ private:
     u32 aspect_ratio = 5;
     std::string video_backend = "D3D";
     u32 internal_resolution = 1;
+    u32 shader_compilation_mode = 3;
     bool native_stress = false;
     u32 stress_interval = 1;
     std::optional<u32> rollback_window_override;

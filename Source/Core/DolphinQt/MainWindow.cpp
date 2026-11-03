@@ -156,6 +156,7 @@
 
 #include "VideoCommon/NetPlayChatUI.h"
 #include "VideoCommon/OnScreenDisplay.h"
+#include "VideoCommon/VideoConfig.h"
 
 #ifdef HAVE_XRANDR
 #include "UICommon/X11Utils.h"
@@ -1934,6 +1935,8 @@ void MainWindow::ReportManagedStatus(const std::string& state, const std::string
   picojson::object settings;
   settings["internalResolution"] = picojson::value(static_cast<double>(m_managed_session->internal_resolution));
   settings["aspectRatio"] = picojson::value(static_cast<double>(m_managed_session->aspect_ratio));
+  settings["shaderCompilationMode"] =
+      picojson::value(static_cast<double>(m_managed_session->shader_compilation_mode));
   status["settings"] = picojson::value(settings);
   status["appliedControlSequence"] = picojson::value(static_cast<double>(m_managed_session->applied_control_sequence));
   m_managed_session->last_status_state = state;
@@ -1977,6 +1980,17 @@ void MainWindow::SetManagedAspectRatio(int aspect_ratio)
   Config::SetCurrent(Config::GFX_ASPECT_RATIO, mode);
   // The client ends a session by killing the process, so this cannot wait for a clean exit.
   Config::SetBase(Config::GFX_ASPECT_RATIO, mode);
+  Config::Save();
+}
+
+void MainWindow::SetManagedShaderCompilationMode(int mode)
+{
+  // Updated first: each change below can run OnManagedConfigChanged before the next one happens.
+  m_managed_session->shader_compilation_mode = static_cast<u32>(mode);
+  const ShaderCompilationMode shader_mode = static_cast<ShaderCompilationMode>(mode);
+  Config::SetCurrent(Config::GFX_SHADER_COMPILATION_MODE, shader_mode);
+  // The client ends a session by killing the process, so this cannot wait for a clean exit.
+  Config::SetBase(Config::GFX_SHADER_COMPILATION_MODE, shader_mode);
   Config::Save();
 }
 
@@ -2049,6 +2063,23 @@ void MainWindow::PollManagedControl()
           fmt::format("Aspect Ratio: {}", ASPECT_RATIO_NAMES[static_cast<size_t>(mode)]));
     }
   }
+  const auto shader_compilation_mode = values.find("shaderCompilationMode");
+  if (shader_compilation_mode != values.end() && shader_compilation_mode->second.is<double>())
+  {
+    const double mode = shader_compilation_mode->second.get<double>();
+    if (mode >= 0.0 && mode <= 3.0 && mode == std::floor(mode))
+    {
+      static constexpr std::array<const char*, 4> SHADER_COMPILATION_MODE_NAMES{
+          "Specialized",
+          "Exclusive Ubershaders",
+          "Hybrid Ubershaders",
+          "Skip Drawing",
+      };
+      SetManagedShaderCompilationMode(static_cast<int>(mode));
+      OSD::AddMessage(fmt::format("Shaders: {}",
+                                  SHADER_COMPILATION_MODE_NAMES[static_cast<size_t>(mode)]));
+    }
+  }
   ReportManagedSettings();
 }
 
@@ -2084,6 +2115,24 @@ void MainWindow::OnManagedConfigChanged()
     else
     {
       SetManagedAspectRatio(aspect_ratio);
+      changed = true;
+    }
+  }
+  const int shader_compilation_mode =
+      static_cast<int>(Config::Get(Config::GFX_SHADER_COMPILATION_MODE));
+  const int session_shader_compilation_mode =
+      static_cast<int>(m_managed_session->shader_compilation_mode);
+  if (shader_compilation_mode != session_shader_compilation_mode)
+  {
+    // Only a hand-edited GFX.ini can hold a value outside Dolphin's four modes.
+    if (shader_compilation_mode < 0 || shader_compilation_mode > 3)
+    {
+      Config::SetCurrent(Config::GFX_SHADER_COMPILATION_MODE,
+                         static_cast<ShaderCompilationMode>(session_shader_compilation_mode));
+    }
+    else
+    {
+      SetManagedShaderCompilationMode(shader_compilation_mode);
       changed = true;
     }
   }
@@ -2274,6 +2323,14 @@ void MainWindow::StartManagedNetPlay()
                      static_cast<AspectMode>(m_managed_session->aspect_ratio));
   Config::SetCurrent(Config::MAIN_GFX_BACKEND, m_managed_session->video_backend);
   SetManagedInternalResolution(static_cast<int>(internal_resolution));
+  // Not in the ticket: the client keeps GFX.ini current while Dolphin is closed, so it is already
+  // the client's selection.
+  const int shader_compilation_mode =
+      static_cast<int>(Config::Get(Config::GFX_SHADER_COMPILATION_MODE));
+  if (shader_compilation_mode >= 0 && shader_compilation_mode <= 3)
+    m_managed_session->shader_compilation_mode = static_cast<u32>(shader_compilation_mode);
+  else
+    SetManagedShaderCompilationMode(static_cast<int>(m_managed_session->shader_compilation_mode));
   connect(&Settings::Instance(), &Settings::ConfigChanged, this,
           &MainWindow::OnManagedConfigChanged);
   if (const auto control_path = read_string("control_path"))
