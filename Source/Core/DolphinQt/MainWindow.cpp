@@ -231,6 +231,30 @@ static bool IsManagedPostProcessingShader(const std::string& shader)
   return !configuration.HasOptions();
 }
 
+// The on-screen display toggles the client offers, in the order of
+// ManagedSession::on_screen_display.
+struct ManagedOnScreenDisplayToggle
+{
+  const char* key;
+  const Config::Info<bool>* setting;
+  const char* name;
+  // The chat hotkeys hide and show the chat in the CurrentRun layer only, which should not change
+  // the saved setting.
+  bool base_layer;
+};
+
+static const std::array<ManagedOnScreenDisplayToggle, 4> MANAGED_ON_SCREEN_DISPLAY{{
+    {"showFps", &Config::GFX_SHOW_FPS, "Show FPS", false},
+    {"showFrameTimes", &Config::GFX_SHOW_FTIMES, "Show Frame Times", false},
+    {"showNetplayPing", &Config::GFX_SHOW_NETPLAY_PING, "Show NetPlay Ping", false},
+    {"showNetplayChat", &Config::GFX_SHOW_NETPLAY_MESSAGES, "Show NetPlay Chat", true},
+}};
+
+static bool GetManagedOnScreenDisplay(const ManagedOnScreenDisplayToggle& toggle)
+{
+  return toggle.base_layer ? Config::GetBase(*toggle.setting) : Config::Get(*toggle.setting);
+}
+
 static void SetManagedDefaultIso(const std::string& path)
 {
   Config::SetBase(Config::MAIN_DEFAULT_ISO, path);
@@ -1998,6 +2022,11 @@ void MainWindow::ReportManagedStatus(const std::string& state, const std::string
       picojson::value(static_cast<double>(m_managed_session->max_anisotropy));
   settings["textureFiltering"] = picojson::value(texture_filtering);
   settings["postProcessingShader"] = picojson::value(m_managed_session->post_processing_shader);
+  for (size_t i = 0; i < MANAGED_ON_SCREEN_DISPLAY.size(); ++i)
+  {
+    settings[MANAGED_ON_SCREEN_DISPLAY[i].key] =
+        picojson::value(m_managed_session->on_screen_display[i]);
+  }
   status["settings"] = picojson::value(settings);
   status["appliedControlSequence"] = picojson::value(static_cast<double>(m_managed_session->applied_control_sequence));
   m_managed_session->last_status_state = state;
@@ -2090,6 +2119,17 @@ void MainWindow::SetManagedPostProcessingShader(const std::string& shader)
   Config::SetCurrent(Config::GFX_ENHANCE_POST_SHADER, shader);
   // The client ends a session by killing the process, so this cannot wait for a clean exit.
   Config::SetBase(Config::GFX_ENHANCE_POST_SHADER, shader);
+  Config::Save();
+}
+
+void MainWindow::SetManagedOnScreenDisplay(size_t toggle, bool enabled)
+{
+  // Updated first: each change below can run OnManagedConfigChanged before the next one happens.
+  m_managed_session->on_screen_display[toggle] = enabled;
+  const Config::Info<bool>& setting = *MANAGED_ON_SCREEN_DISPLAY[toggle].setting;
+  Config::SetCurrent(setting, enabled);
+  // The client ends a session by killing the process, so this cannot wait for a clean exit.
+  Config::SetBase(setting, enabled);
   Config::Save();
 }
 
@@ -2244,6 +2284,17 @@ void MainWindow::PollManagedControl()
           fmt::format("Post-Processing Effect: {}", shader.empty() ? "None" : shader));
     }
   }
+  for (size_t i = 0; i < MANAGED_ON_SCREEN_DISPLAY.size(); ++i)
+  {
+    const auto value = values.find(MANAGED_ON_SCREEN_DISPLAY[i].key);
+    if (value != values.end() && value->second.is<bool>())
+    {
+      const bool enabled = value->second.get<bool>();
+      SetManagedOnScreenDisplay(i, enabled);
+      OSD::AddMessage(
+          fmt::format("{}: {}", MANAGED_ON_SCREEN_DISPLAY[i].name, enabled ? "On" : "Off"));
+    }
+  }
   ReportManagedSettings();
 }
 
@@ -2350,6 +2401,16 @@ void MainWindow::OnManagedConfigChanged()
     {
       Config::SetCurrent(Config::GFX_ENHANCE_POST_SHADER,
                          m_managed_session->post_processing_shader);
+    }
+  }
+  for (size_t i = 0; i < MANAGED_ON_SCREEN_DISPLAY.size(); ++i)
+  {
+    const bool enabled = GetManagedOnScreenDisplay(MANAGED_ON_SCREEN_DISPLAY[i]);
+    if (enabled != m_managed_session->on_screen_display[i])
+    {
+      // Saved now, since the client ends a session by killing the process.
+      SetManagedOnScreenDisplay(i, enabled);
+      changed = true;
     }
   }
   if (changed)
@@ -2556,6 +2617,11 @@ void MainWindow::StartManagedNetPlay()
   m_managed_session->max_anisotropy =
       std::to_underlying(Config::Get(Config::GFX_ENHANCE_MAX_ANISOTROPY));
   m_managed_session->post_processing_shader = Config::Get(Config::GFX_ENHANCE_POST_SHADER);
+  for (size_t i = 0; i < MANAGED_ON_SCREEN_DISPLAY.size(); ++i)
+  {
+    m_managed_session->on_screen_display[i] =
+        GetManagedOnScreenDisplay(MANAGED_ON_SCREEN_DISPLAY[i]);
+  }
   connect(&Settings::Instance(), &Settings::ConfigChanged, this,
           &MainWindow::OnManagedConfigChanged);
   if (const auto control_path = read_string("control_path"))

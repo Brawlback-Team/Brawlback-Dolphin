@@ -214,6 +214,7 @@ private:
   void SetManagedAntiAliasing(u32 samples, bool supersampling);
   void SetManagedTextureFiltering(int mode, int anisotropy);
   void SetManagedPostProcessingShader(const std::string& shader);
+  void SetManagedOnScreenDisplay(size_t toggle, bool enabled);
   void PollManagedControl();
   void OnManagedConfigChanged();
   void ReportManagedSettings();
@@ -327,6 +328,8 @@ private:
     int texture_filtering_mode = 0;
     int max_anisotropy = -1;
     std::string post_processing_shader;
+    // In the order of MANAGED_ON_SCREEN_DISPLAY in MainWindow.cpp.
+    std::array<bool, 4> on_screen_display{true, false, true, true};
     bool native_stress = false;
     u32 stress_interval = 1;
     std::optional<u32> rollback_window_override;
