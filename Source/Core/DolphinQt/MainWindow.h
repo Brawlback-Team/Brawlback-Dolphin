@@ -211,6 +211,9 @@ private:
   void SetManagedInternalResolution(int scale);
   void SetManagedAspectRatio(int aspect_ratio);
   void SetManagedShaderCompilationMode(int mode);
+  void SetManagedAntiAliasing(u32 samples, bool supersampling);
+  void SetManagedTextureFiltering(int mode, int anisotropy);
+  void SetManagedPostProcessingShader(const std::string& shader);
   void PollManagedControl();
   void OnManagedConfigChanged();
   void ReportManagedSettings();
@@ -319,6 +322,11 @@ private:
     std::string video_backend = "D3D";
     u32 internal_resolution = 1;
     u32 shader_compilation_mode = 3;
+    u32 msaa = 1;
+    bool ssaa = false;
+    int texture_filtering_mode = 0;
+    int max_anisotropy = -1;
+    std::string post_processing_shader;
     bool native_stress = false;
     u32 stress_interval = 1;
     std::optional<u32> rollback_window_override;

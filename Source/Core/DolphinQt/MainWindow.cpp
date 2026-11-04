@@ -43,6 +43,7 @@
 
 #include "Common/CommonPaths.h"
 #include "Common/Config/Config.h"
+#include "Common/Contains.h"
 #include "Common/FileUtil.h"
 #include "Common/IniFile.h"
 #include "Common/JsonUtil.h"
@@ -156,6 +157,7 @@
 
 #include "VideoCommon/NetPlayChatUI.h"
 #include "VideoCommon/OnScreenDisplay.h"
+#include "VideoCommon/PostProcessing.h"
 #include "VideoCommon/VideoConfig.h"
 
 #ifdef HAVE_XRANDR
@@ -180,6 +182,54 @@ static void InstallSignalHandler()
   sigaction(SIGTERM, &sa, nullptr);
 }
 #endif
+
+// The client offers the sample counts most GPUs support; Dolphin's Graphics window lists the GPU's.
+static bool IsManagedAntiAliasing(u32 samples)
+{
+  return samples == 1 || samples == 2 || samples == 4 || samples == 8;
+}
+
+static std::string AntiAliasingName(u32 samples, bool supersampling)
+{
+  if (samples <= 1)
+    return "None";
+  return fmt::format("{}x {}", samples, supersampling ? "SSAA" : "MSAA");
+}
+
+// The choices in Dolphin's Graphics window, which the client also offers. Returns nullptr for any
+// other pair of ForceTextureFiltering and MaxAnisotropy.
+static const char* TextureFilteringName(int mode, int anisotropy)
+{
+  static constexpr std::array<const char*, 5> LINEAR_NAMES{
+      "Force Linear and 1x Anisotropic", "Force Linear and 2x Anisotropic",
+      "Force Linear and 4x Anisotropic", "Force Linear and 8x Anisotropic",
+      "Force Linear and 16x Anisotropic"};
+  static constexpr std::array<const char*, 5> DEFAULT_NAMES{
+      "1x Anisotropic", "2x Anisotropic", "4x Anisotropic", "8x Anisotropic", "16x Anisotropic"};
+  if (mode == std::to_underlying(TextureFilteringMode::Default) && anisotropy == -1)
+    return "Default";
+  if (anisotropy < 0 || anisotropy >= static_cast<int>(DEFAULT_NAMES.size()))
+    return nullptr;
+  if (mode == std::to_underlying(TextureFilteringMode::Default))
+    return DEFAULT_NAMES[static_cast<size_t>(anisotropy)];
+  if (mode == std::to_underlying(TextureFilteringMode::Linear))
+    return LINEAR_NAMES[static_cast<size_t>(anisotropy)];
+  if (mode == std::to_underlying(TextureFilteringMode::Nearest) && anisotropy == 0)
+    return "Force Nearest and 1x Anisotropic";
+  return nullptr;
+}
+
+// The client has no window to configure a shader's options, so it offers only shaders without any.
+static bool IsManagedPostProcessingShader(const std::string& shader)
+{
+  if (shader.empty())
+    return true;
+  if (!Common::Contains(VideoCommon::PostProcessing::GetShaderList(), shader))
+    return false;
+  VideoCommon::PostProcessingConfiguration configuration;
+  configuration.LoadShader(shader);
+  return !configuration.HasOptions();
+}
 
 static void SetManagedDefaultIso(const std::string& path)
 {
@@ -1937,6 +1987,17 @@ void MainWindow::ReportManagedStatus(const std::string& state, const std::string
   settings["aspectRatio"] = picojson::value(static_cast<double>(m_managed_session->aspect_ratio));
   settings["shaderCompilationMode"] =
       picojson::value(static_cast<double>(m_managed_session->shader_compilation_mode));
+  picojson::object anti_aliasing;
+  anti_aliasing["samples"] = picojson::value(static_cast<double>(m_managed_session->msaa));
+  anti_aliasing["supersampling"] = picojson::value(m_managed_session->ssaa);
+  settings["antiAliasing"] = picojson::value(anti_aliasing);
+  picojson::object texture_filtering;
+  texture_filtering["mode"] =
+      picojson::value(static_cast<double>(m_managed_session->texture_filtering_mode));
+  texture_filtering["anisotropy"] =
+      picojson::value(static_cast<double>(m_managed_session->max_anisotropy));
+  settings["textureFiltering"] = picojson::value(texture_filtering);
+  settings["postProcessingShader"] = picojson::value(m_managed_session->post_processing_shader);
   status["settings"] = picojson::value(settings);
   status["appliedControlSequence"] = picojson::value(static_cast<double>(m_managed_session->applied_control_sequence));
   m_managed_session->last_status_state = state;
@@ -1991,6 +2052,44 @@ void MainWindow::SetManagedShaderCompilationMode(int mode)
   Config::SetCurrent(Config::GFX_SHADER_COMPILATION_MODE, shader_mode);
   // The client ends a session by killing the process, so this cannot wait for a clean exit.
   Config::SetBase(Config::GFX_SHADER_COMPILATION_MODE, shader_mode);
+  Config::Save();
+}
+
+void MainWindow::SetManagedAntiAliasing(u32 samples, bool supersampling)
+{
+  // Updated first: each change below can run OnManagedConfigChanged before the next one happens.
+  m_managed_session->msaa = samples;
+  m_managed_session->ssaa = supersampling;
+  Config::SetCurrent(Config::GFX_MSAA, samples);
+  Config::SetCurrent(Config::GFX_SSAA, supersampling);
+  // The client ends a session by killing the process, so this cannot wait for a clean exit.
+  Config::SetBase(Config::GFX_MSAA, samples);
+  Config::SetBase(Config::GFX_SSAA, supersampling);
+  Config::Save();
+}
+
+void MainWindow::SetManagedTextureFiltering(int mode, int anisotropy)
+{
+  // Updated first: each change below can run OnManagedConfigChanged before the next one happens.
+  m_managed_session->texture_filtering_mode = mode;
+  m_managed_session->max_anisotropy = anisotropy;
+  const auto filtering_mode = static_cast<TextureFilteringMode>(mode);
+  const auto anisotropy_mode = static_cast<AnisotropicFilteringMode>(anisotropy);
+  Config::SetCurrent(Config::GFX_ENHANCE_FORCE_TEXTURE_FILTERING, filtering_mode);
+  Config::SetCurrent(Config::GFX_ENHANCE_MAX_ANISOTROPY, anisotropy_mode);
+  // The client ends a session by killing the process, so this cannot wait for a clean exit.
+  Config::SetBase(Config::GFX_ENHANCE_FORCE_TEXTURE_FILTERING, filtering_mode);
+  Config::SetBase(Config::GFX_ENHANCE_MAX_ANISOTROPY, anisotropy_mode);
+  Config::Save();
+}
+
+void MainWindow::SetManagedPostProcessingShader(const std::string& shader)
+{
+  // Updated first: each change below can run OnManagedConfigChanged before the next one happens.
+  m_managed_session->post_processing_shader = shader;
+  Config::SetCurrent(Config::GFX_ENHANCE_POST_SHADER, shader);
+  // The client ends a session by killing the process, so this cannot wait for a clean exit.
+  Config::SetBase(Config::GFX_ENHANCE_POST_SHADER, shader);
   Config::Save();
 }
 
@@ -2080,6 +2179,71 @@ void MainWindow::PollManagedControl()
                                   SHADER_COMPILATION_MODE_NAMES[static_cast<size_t>(mode)]));
     }
   }
+  const auto anti_aliasing = values.find("antiAliasing");
+  if (anti_aliasing != values.end() && anti_aliasing->second.is<picojson::object>())
+  {
+    const picojson::object& value = anti_aliasing->second.get<picojson::object>();
+    const auto samples_it = value.find("samples");
+    const auto supersampling_it = value.find("supersampling");
+    if (samples_it != value.end() && samples_it->second.is<double>() &&
+        supersampling_it != value.end() && supersampling_it->second.is<bool>())
+    {
+      const double samples = samples_it->second.get<double>();
+      const bool supersampling = supersampling_it->second.get<bool>();
+      if (samples == std::floor(samples) && IsManagedAntiAliasing(static_cast<u32>(samples)))
+      {
+        const u32 sample_count = static_cast<u32>(samples);
+        // Dolphin quietly falls back to none for a mode the GPU lacks, so say so instead.
+        const bool supported =
+            sample_count == 1 || (Common::Contains(g_backend_info.AAModes, sample_count) &&
+                                  (!supersampling || g_backend_info.bSupportsSSAA));
+        if (supported)
+        {
+          SetManagedAntiAliasing(sample_count, supersampling);
+          OSD::AddMessage(
+              fmt::format("Anti-Aliasing: {}", AntiAliasingName(sample_count, supersampling)));
+        }
+        else
+        {
+          OSD::AddMessage(fmt::format("Anti-Aliasing: {} isn't supported by this GPU",
+                                      AntiAliasingName(sample_count, supersampling)));
+        }
+      }
+    }
+  }
+  const auto texture_filtering = values.find("textureFiltering");
+  if (texture_filtering != values.end() && texture_filtering->second.is<picojson::object>())
+  {
+    const picojson::object& value = texture_filtering->second.get<picojson::object>();
+    const auto mode_it = value.find("mode");
+    const auto anisotropy_it = value.find("anisotropy");
+    if (mode_it != value.end() && mode_it->second.is<double>() && anisotropy_it != value.end() &&
+        anisotropy_it->second.is<double>())
+    {
+      const double mode = mode_it->second.get<double>();
+      const double anisotropy = anisotropy_it->second.get<double>();
+      const char* const name =
+          mode == std::floor(mode) && anisotropy == std::floor(anisotropy) ?
+              TextureFilteringName(static_cast<int>(mode), static_cast<int>(anisotropy)) :
+              nullptr;
+      if (name)
+      {
+        SetManagedTextureFiltering(static_cast<int>(mode), static_cast<int>(anisotropy));
+        OSD::AddMessage(fmt::format("Texture Filtering: {}", name));
+      }
+    }
+  }
+  const auto post_processing_shader = values.find("postProcessingShader");
+  if (post_processing_shader != values.end() && post_processing_shader->second.is<std::string>())
+  {
+    const std::string& shader = post_processing_shader->second.get<std::string>();
+    if (IsManagedPostProcessingShader(shader))
+    {
+      SetManagedPostProcessingShader(shader);
+      OSD::AddMessage(
+          fmt::format("Post-Processing Effect: {}", shader.empty() ? "None" : shader));
+    }
+  }
   ReportManagedSettings();
 }
 
@@ -2134,6 +2298,58 @@ void MainWindow::OnManagedConfigChanged()
     {
       SetManagedShaderCompilationMode(shader_compilation_mode);
       changed = true;
+    }
+  }
+  const u32 msaa = Config::Get(Config::GFX_MSAA);
+  const bool ssaa = Config::Get(Config::GFX_SSAA);
+  if (msaa != m_managed_session->msaa || ssaa != m_managed_session->ssaa)
+  {
+    // The client has no selection for higher sample counts, so a session stays on one it can show.
+    if (IsManagedAntiAliasing(msaa))
+    {
+      SetManagedAntiAliasing(msaa, ssaa);
+      changed = true;
+    }
+    else
+    {
+      Config::SetCurrent(Config::GFX_MSAA, m_managed_session->msaa);
+      Config::SetCurrent(Config::GFX_SSAA, m_managed_session->ssaa);
+    }
+  }
+  const int texture_filtering_mode =
+      std::to_underlying(Config::Get(Config::GFX_ENHANCE_FORCE_TEXTURE_FILTERING));
+  const int max_anisotropy = std::to_underlying(Config::Get(Config::GFX_ENHANCE_MAX_ANISOTROPY));
+  if (texture_filtering_mode != m_managed_session->texture_filtering_mode ||
+      max_anisotropy != m_managed_session->max_anisotropy)
+  {
+    // Only a hand-edited GFX.ini can hold a pair the Graphics window does not offer.
+    if (TextureFilteringName(texture_filtering_mode, max_anisotropy))
+    {
+      SetManagedTextureFiltering(texture_filtering_mode, max_anisotropy);
+      changed = true;
+    }
+    else
+    {
+      Config::SetCurrent(
+          Config::GFX_ENHANCE_FORCE_TEXTURE_FILTERING,
+          static_cast<TextureFilteringMode>(m_managed_session->texture_filtering_mode));
+      Config::SetCurrent(Config::GFX_ENHANCE_MAX_ANISOTROPY,
+                         static_cast<AnisotropicFilteringMode>(m_managed_session->max_anisotropy));
+    }
+  }
+  const std::string post_processing_shader = Config::Get(Config::GFX_ENHANCE_POST_SHADER);
+  if (post_processing_shader != m_managed_session->post_processing_shader)
+  {
+    // The client cannot configure a shader's options, so a session stays on one without any.
+    if (IsManagedPostProcessingShader(post_processing_shader))
+    {
+      SetManagedPostProcessingShader(post_processing_shader);
+      changed = true;
+    }
+    else
+    {
+      Config::SetCurrent(Config::GFX_ENHANCE_POST_SHADER,
+                         m_managed_session->post_processing_shader);
     }
   }
   if (changed)
@@ -2331,6 +2547,15 @@ void MainWindow::StartManagedNetPlay()
     m_managed_session->shader_compilation_mode = static_cast<u32>(shader_compilation_mode);
   else
     SetManagedShaderCompilationMode(static_cast<int>(m_managed_session->shader_compilation_mode));
+  // Also from GFX.ini. A value the client cannot show is kept for the session, and the client keeps
+  // its own selection.
+  m_managed_session->msaa = Config::Get(Config::GFX_MSAA);
+  m_managed_session->ssaa = Config::Get(Config::GFX_SSAA);
+  m_managed_session->texture_filtering_mode =
+      std::to_underlying(Config::Get(Config::GFX_ENHANCE_FORCE_TEXTURE_FILTERING));
+  m_managed_session->max_anisotropy =
+      std::to_underlying(Config::Get(Config::GFX_ENHANCE_MAX_ANISOTROPY));
+  m_managed_session->post_processing_shader = Config::Get(Config::GFX_ENHANCE_POST_SHADER);
   connect(&Settings::Instance(), &Settings::ConfigChanged, this,
           &MainWindow::OnManagedConfigChanged);
   if (const auto control_path = read_string("control_path"))
