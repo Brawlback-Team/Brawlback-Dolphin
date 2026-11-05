@@ -89,6 +89,11 @@ std::unique_ptr<optparse::OptionParser> CreateParser(ParserOptions options)
       .metavar("<file>")
       .type("string")
       .help("Start a managed Brawlback matchmaking session");
+  parser->add_option("--brawlback-settings-control")
+      .action("store")
+      .metavar("<file>")
+      .type("string")
+      .help("Poll a Brawlback client control file for settings it changes");
   parser->add_option("--validate-brawlback-ticket")
       .action("store")
       .metavar("<file>")

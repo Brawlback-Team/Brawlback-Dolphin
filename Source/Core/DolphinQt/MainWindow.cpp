@@ -41,6 +41,7 @@
 #include <qpa/qplatformnativeinterface.h>
 #endif
 
+#include "AudioCommon/AudioCommon.h"
 #include "Common/CommonPaths.h"
 #include "Common/Config/Config.h"
 #include "Common/Contains.h"
@@ -255,6 +256,18 @@ static bool GetManagedOnScreenDisplay(const ManagedOnScreenDisplayToggle& toggle
   return toggle.base_layer ? Config::GetBase(*toggle.setting) : Config::Get(*toggle.setting);
 }
 
+// Reads the volume from a control file's settings. Dolphin's slider runs from 0 to 100.
+static std::optional<int> ManagedControlVolume(const picojson::object& values)
+{
+  const auto volume = values.find("volume");
+  if (volume == values.end() || !volume->second.is<double>())
+    return std::nullopt;
+  const double value = volume->second.get<double>();
+  if (value < 0.0 || value > 100.0 || value != std::floor(value))
+    return std::nullopt;
+  return static_cast<int>(value);
+}
+
 static void SetManagedDefaultIso(const std::string& path)
 {
   Config::SetBase(Config::MAIN_DEFAULT_ISO, path);
@@ -344,7 +357,8 @@ static std::vector<std::string> StringListToStdVector(const QStringList& list)
 }
 
 MainWindow::MainWindow(Core::System& system, std::unique_ptr<BootParameters> boot_parameters,
-                       const std::string& movie_path, const std::string& brawlback_ticket_path)
+                       const std::string& movie_path, const std::string& brawlback_ticket_path,
+                       const std::string& settings_control_path)
     : QMainWindow(nullptr), m_system(system)
 {
   setWindowTitle(QString::fromStdString(Common::GetScmRevStr()));
@@ -397,6 +411,13 @@ MainWindow::MainWindow(Core::System& system, std::unique_ptr<BootParameters> boo
     m_managed_session.emplace();
     m_managed_session->ticket_path = brawlback_ticket_path;
     QTimer::singleShot(0, this, &MainWindow::StartManagedNetPlay);
+  }
+  else if (!settings_control_path.empty())
+  {
+    m_configure_control_path = settings_control_path;
+    auto* const control_timer = new QTimer(this);
+    connect(control_timer, &QTimer::timeout, this, &MainWindow::PollConfigureControl);
+    control_timer->start(200);
   }
 
 #ifdef USE_RETRO_ACHIEVEMENTS
@@ -2027,6 +2048,7 @@ void MainWindow::ReportManagedStatus(const std::string& state, const std::string
     settings[MANAGED_ON_SCREEN_DISPLAY[i].key] =
         picojson::value(m_managed_session->on_screen_display[i]);
   }
+  settings["volume"] = picojson::value(static_cast<double>(m_managed_session->volume));
   status["settings"] = picojson::value(settings);
   status["appliedControlSequence"] = picojson::value(static_cast<double>(m_managed_session->applied_control_sequence));
   m_managed_session->last_status_state = state;
@@ -2131,6 +2153,50 @@ void MainWindow::SetManagedOnScreenDisplay(size_t toggle, bool enabled)
   // The client ends a session by killing the process, so this cannot wait for a clean exit.
   Config::SetBase(setting, enabled);
   Config::Save();
+}
+
+void MainWindow::SetManagedVolume(int volume)
+{
+  // Updated first: each change below can run OnManagedConfigChanged before the next one happens.
+  if (m_managed_session)
+    m_managed_session->volume = volume;
+  // As Dolphin's own slider does, so a later change there still reaches Dolphin.ini.
+  Config::SetBaseOrCurrent(Config::MAIN_AUDIO_VOLUME, volume);
+  // The client ends a session by killing the process, so this cannot wait for a clean exit.
+  Config::Save();
+  AudioCommon::UpdateSoundStream(m_system);
+}
+
+void MainWindow::PollConfigureControl()
+{
+  // The client replaces this file atomically, so a failed read is retried by the next poll.
+  picojson::value root;
+  std::string error;
+  if (!File::Exists(m_configure_control_path) ||
+      !JsonFromFile(m_configure_control_path, &root, &error) || !root.is<picojson::object>())
+  {
+    return;
+  }
+  const picojson::object& control = root.get<picojson::object>();
+  const auto schema_version = control.find("schemaVersion");
+  const auto sequence = control.find("sequence");
+  const auto settings = control.find("settings");
+  if (schema_version == control.end() || !schema_version->second.is<double>() ||
+      schema_version->second.get<double>() != 1.0 || sequence == control.end() ||
+      !sequence->second.is<double>() || settings == control.end() ||
+      !settings->second.is<picojson::object>())
+  {
+    return;
+  }
+  const u64 control_sequence = static_cast<u64>(sequence->second.get<double>());
+  if (control_sequence <= m_configure_control_sequence)
+    return;
+  m_configure_control_sequence = control_sequence;
+  if (const auto volume = ManagedControlVolume(settings->second.get<picojson::object>()))
+  {
+    SetManagedVolume(*volume);
+    OSD::AddMessage(fmt::format("Volume: {}%", *volume));
+  }
 }
 
 void MainWindow::PollManagedControl()
@@ -2284,6 +2350,11 @@ void MainWindow::PollManagedControl()
           fmt::format("Post-Processing Effect: {}", shader.empty() ? "None" : shader));
     }
   }
+  if (const auto volume = ManagedControlVolume(values))
+  {
+    SetManagedVolume(*volume);
+    OSD::AddMessage(fmt::format("Volume: {}%", *volume));
+  }
   for (size_t i = 0; i < MANAGED_ON_SCREEN_DISPLAY.size(); ++i)
   {
     const auto value = values.find(MANAGED_ON_SCREEN_DISPLAY[i].key);
@@ -2412,6 +2483,13 @@ void MainWindow::OnManagedConfigChanged()
       SetManagedOnScreenDisplay(i, enabled);
       changed = true;
     }
+  }
+  // Dolphin's volume hotkeys and slider both stay within 0 to 100.
+  const int volume = Config::Get(Config::MAIN_AUDIO_VOLUME);
+  if (volume != m_managed_session->volume)
+  {
+    SetManagedVolume(volume);
+    changed = true;
   }
   if (changed)
     ReportManagedSettings();
@@ -2622,6 +2700,7 @@ void MainWindow::StartManagedNetPlay()
     m_managed_session->on_screen_display[i] =
         GetManagedOnScreenDisplay(MANAGED_ON_SCREEN_DISPLAY[i]);
   }
+  m_managed_session->volume = Config::Get(Config::MAIN_AUDIO_VOLUME);
   connect(&Settings::Instance(), &Settings::ConfigChanged, this,
           &MainWindow::OnManagedConfigChanged);
   if (const auto control_path = read_string("control_path"))

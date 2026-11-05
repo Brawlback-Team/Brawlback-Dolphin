@@ -85,7 +85,8 @@ class MainWindow final : public QMainWindow
 
 public:
   explicit MainWindow(Core::System& system, std::unique_ptr<BootParameters> boot_parameters,
-                      const std::string& movie_path, const std::string& brawlback_ticket_path);
+                      const std::string& movie_path, const std::string& brawlback_ticket_path,
+                      const std::string& settings_control_path);
   ~MainWindow() override;
 
   WindowSystemInfo GetWindowSystemInfo() const;
@@ -215,6 +216,8 @@ private:
   void SetManagedTextureFiltering(int mode, int anisotropy);
   void SetManagedPostProcessingShader(const std::string& shader);
   void SetManagedOnScreenDisplay(size_t toggle, bool enabled);
+  void SetManagedVolume(int volume);
+  void PollConfigureControl();
   void PollManagedControl();
   void OnManagedConfigChanged();
   void ReportManagedSettings();
@@ -330,6 +333,7 @@ private:
     std::string post_processing_shader;
     // In the order of MANAGED_ON_SCREEN_DISPLAY in MainWindow.cpp.
     std::array<bool, 4> on_screen_display{true, false, true, true};
+    int volume = 10;
     bool native_stress = false;
     u32 stress_interval = 1;
     std::optional<u32> rollback_window_override;
@@ -360,6 +364,9 @@ private:
     u64 status_sequence = 0;
   };
   std::optional<ManagedSession> m_managed_session;
+  // Dolphin opened from the client's Configure Dolphin, which changes only the volume this way.
+  std::string m_configure_control_path;
+  u64 m_configure_control_sequence = 0;
 
   SettingsWindow* m_settings_window = nullptr;
   // m_fifo_window doesn't set MainWindow as its parent so that the fifo can be focused without
