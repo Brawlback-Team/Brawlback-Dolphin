@@ -88,6 +88,7 @@
 #include "Core/NetPlayProto.h"
 #include "Core/NetPlayServer.h"
 #include "Core/Rollback/GekkoRollback.h"
+#include "Core/Rollback/ReplayControls.h"
 #include "Core/State.h"
 #include "Core/System.h"
 #include "Core/WiiUtils.h"
@@ -137,6 +138,7 @@
 #include "DolphinQt/QtUtils/RunOnObject.h"
 #include "DolphinQt/QtUtils/WindowActivationEventFilter.h"
 #include "DolphinQt/RenderWidget.h"
+#include "DolphinQt/ReplayControlBar.h"
 #include "DolphinQt/ResourcePackManager.h"
 #include "DolphinQt/Resources.h"
 #include "DolphinQt/RiivolutionBootWidget.h"
@@ -275,7 +277,7 @@ static void SetManagedDefaultIso(const std::string& path)
   Config::Save();
 }
 
-static bool LoadManagedReplayGeckoCodes(const std::string& path)
+static bool LoadManagedGeckoCodes(const std::string& path)
 {
   if (path.empty())
     return true;
@@ -283,7 +285,7 @@ static bool LoadManagedReplayGeckoCodes(const std::string& path)
   Common::IniFile local_ini;
   if (!local_ini.Load(path))
   {
-    ERROR_LOG_FMT(NETPLAY, "Could not load managed replay Gecko code file: {}", path);
+    ERROR_LOG_FMT(NETPLAY, "Could not load managed Gecko code file: {}", path);
     return false;
   }
 
@@ -296,7 +298,7 @@ static bool LoadManagedReplayGeckoCodes(const std::string& path)
   const std::vector<Gecko::GeckoCode> active_codes = Gecko::SetAndReturnActiveCodes(codes);
   Gecko::UpdateSyncedCodes(active_codes);
   Config::SetCurrent(Config::SESSION_CODE_SYNC_OVERRIDE, true);
-  NOTICE_LOG_FMT(NETPLAY, "Managed replay: loaded {} Gecko code(s) from '{}'", active_codes.size(),
+  NOTICE_LOG_FMT(NETPLAY, "Managed launch: loaded {} Gecko code(s) from '{}'", active_codes.size(),
                  path);
   return true;
 }
@@ -503,6 +505,7 @@ MainWindow::~MainWindow()
   AchievementManager::GetInstance().Shutdown();
 #endif  // USE_RETRO_ACHIEVEMENTS
 
+  delete m_replay_control_bar;
   delete m_render_widget;
   delete m_netplay_dialog;
 
@@ -622,6 +625,9 @@ void MainWindow::CreateComponents()
   m_game_count = new GameCount(this);
   m_game_list = new GameList(this);
   m_render_widget = new RenderWidget;
+  m_replay_control_bar = new ReplayControlBar(m_system);
+  connect(m_replay_control_bar, &ReplayControlBar::TogglePauseRequested, this,
+          &MainWindow::TogglePause);
   m_stack = new QStackedWidget(this);
 
   for (int i = 0; i < 4; i++)
@@ -1189,6 +1195,7 @@ void MainWindow::OnStopComplete()
                  "(stop_requested={}, exit_requested={}, managed={})",
                  m_stop_requested, m_exit_requested, m_managed_session.has_value());
   m_stop_requested = false;
+  ReplayControls::RestoreSpeed();
   HideRenderWidget(!m_exit_requested, m_exit_requested);
 #ifdef USE_DISCORD_PRESENCE
   if (!m_netplay_dialog->isVisible())
@@ -1648,10 +1655,14 @@ void MainWindow::ShowRenderWidget()
     m_render_widget->showNormal();
     m_render_widget->restoreGeometry(m_render_widget_geometry);
   }
+
+  m_replay_control_bar->Attach(m_render_widget);
 }
 
 void MainWindow::HideRenderWidget(bool reinit, bool is_exit)
 {
+  m_replay_control_bar->Detach();
+
   if (m_rendering_to_main)
   {
     // Remove the widget from the stack and reparent it to nullptr, so that it can draw
@@ -2612,6 +2623,7 @@ void MainWindow::StartManagedNetPlay()
   const auto wii_save_data_bin_path = read_string("wii_save_data_bin_path");
   const auto replay_controller_tag = read_string("controller_tag");
   const auto replay_controller_profile = read_string("controller_profile");
+  const auto local_controller_type = read_string("controller_type");
   const auto session_fingerprint = read_string("session_fingerprint");
   const auto gamecube_memory_card_path = read_string("gamecube_memory_card_path");
   const auto wii_nand_path = read_string("wii_nand_path");
@@ -2630,8 +2642,9 @@ void MainWindow::StartManagedNetPlay()
       disable_project_plus_music_it->second.get<bool>();
   Config::SetCurrent(Config::MAIN_SAVE_NETPLAY_REPLAYS, save_replays);
   Config::SetCurrent(Config::MAIN_FULLSCREEN, start_fullscreen);
-  // Every managed session must start from the same save, so a match never writes its save back.
-  Config::SetCurrent(Config::NETPLAY_SAVEDATA_WRITE, false);
+  // Networked/replay sessions must start from the same save and never write it back. Offline Play
+  // is a local session on the player's own save, which stays writable like an ordinary launch.
+  Config::SetCurrent(Config::NETPLAY_SAVEDATA_WRITE, mode && *mode == "offline");
   if (gamecube_memory_card_path && !gamecube_memory_card_path->empty())
     Config::SetCurrent(Config::MAIN_MEMCARD_A_PATH, *gamecube_memory_card_path);
   if (wii_nand_path && !wii_nand_path->empty())
@@ -2724,7 +2737,7 @@ void MainWindow::StartManagedNetPlay()
 
   const auto prepare_replay_game_config =
       [this, &gecko_codes_path, &wii_save_data_bin_path](const std::string& disc_path) -> bool {
-    if (gecko_codes_path && !LoadManagedReplayGeckoCodes(*gecko_codes_path))
+    if (gecko_codes_path && !LoadManagedGeckoCodes(*gecko_codes_path))
     {
       FailManagedSession("The configured replay Gecko codes could not be loaded");
       return false;
@@ -2743,6 +2756,123 @@ void MainWindow::StartManagedNetPlay()
     }
     return true;
   };
+
+  if (mode == "offline")
+  {
+    if (match_id)
+      m_managed_session->match_id = *match_id;
+    if (status_path)
+      m_managed_session->status_path = *status_path;
+    const auto game_revision_it = ticket.find("game_revision");
+    if (!match_id || !game || !status_path || !custom_game_path || custom_game_path->empty() ||
+        !custom_game_id || custom_game_id->empty() || game_revision_it == ticket.end() ||
+        !game_revision_it->second.is<double>() || !local_controller_type)
+    {
+      FailManagedSession("The offline launch ticket is incomplete");
+      return;
+    }
+
+    const u16 expected_revision = static_cast<u16>(game_revision_it->second.get<double>());
+    const UICommon::GameFile selected_game(*custom_game_path);
+    if (!selected_game.IsValid() || selected_game.GetGameID() != *custom_game_id ||
+        selected_game.GetRevision() != expected_revision)
+    {
+      FailManagedSession("The selected offline game does not match its game ID and revision");
+      return;
+    }
+
+    std::string disc_path = *custom_game_path;
+    if (base_disc_path && !base_disc_path->empty())
+    {
+      const UICommon::GameFile base_disc(*base_disc_path);
+      if (!base_disc.IsValid())
+      {
+        FailManagedSession("The configured base disc is missing or invalid");
+        return;
+      }
+      disc_path = *base_disc_path;
+      SetManagedDefaultIso(disc_path);
+    }
+    else if (selected_game.GetPlatform() == DiscIO::Platform::WiiDisc ||
+             selected_game.GetPlatform() == DiscIO::Platform::GameCubeDisc)
+    {
+      SetManagedDefaultIso(disc_path);
+    }
+
+    const std::optional<std::string> offline_sd =
+        custom_sd_card_path && !custom_sd_card_path->empty() ? custom_sd_card_path : std::nullopt;
+    if (offline_sd && !File::Exists(*offline_sd))
+    {
+      FailManagedSession("The configured SD card is missing");
+      return;
+    }
+    Config::SetCurrent(Config::MAIN_WII_SD_CARD, offline_sd.has_value());
+    Config::SetCurrent(Config::MAIN_WII_SD_CARD_ENABLE_FOLDER_SYNC, false);
+    Config::SetCurrent(Config::MAIN_ALLOW_SD_WRITES, false);
+    Config::SetCurrent(Config::MAIN_WII_SD_CARD_IMAGE_PATH, offline_sd.value_or(""));
+    Config::SetCurrent(Config::NETPLAY_BRAWL_MUSIC_OFF, disable_project_plus_music);
+    File::SetUserPath(F_WIISDCARDIMAGE_IDX, offline_sd.value_or(""));
+    // Rush Frame Presentation trades frame pacing for latency, which only helps a netplay session.
+    // Offline play has no Gekko session either, so its input reaches the game with no delay.
+    Config::SetCurrent(Config::MAIN_RUSH_FRAME_PRESENTATION, false);
+
+    const bool use_wiimote = *local_controller_type == "wiimote";
+    const SerialInterface::SIDevices configured_gamecube =
+        Config::Get(Config::GetInfoForSIDevice(0));
+    const SerialInterface::SIDevices local_gamecube =
+        SerialInterface::SIDevice_IsGCController(configured_gamecube) ?
+            configured_gamecube :
+            SerialInterface::SIDEVICE_GC_CONTROLLER;
+    for (int port = 0; port < SerialInterface::MAX_SI_CHANNELS; ++port)
+    {
+      Config::SetCurrent(Config::GetInfoForSIDevice(port),
+                         !use_wiimote && port == 0 ? local_gamecube :
+                                                   SerialInterface::SIDEVICE_NONE);
+      Config::SetCurrent(Config::GetInfoForWiimoteSource(port),
+                         use_wiimote && port == 0 ? WiimoteSource::Emulated :
+                                                  WiimoteSource::None);
+    }
+    NOTICE_LOG_FMT(NETPLAY, "Managed offline: mapped {} to local port 1",
+                   use_wiimote ? "emulated Wii Remote" : "GameCube controller");
+
+    if (gecko_codes_path && !LoadManagedGeckoCodes(*gecko_codes_path))
+    {
+      FailManagedSession("The configured Gecko codes could not be loaded");
+      return;
+    }
+
+    const UICommon::GameFile disc(disc_path);
+    if (wii_save_data_bin_path && !wii_save_data_bin_path->empty() &&
+        (!disc.IsValid() || disc.GetTitleID() == 0 ||
+         WiiSave::ImportForNetplay(*wii_save_data_bin_path, disc.GetTitleID()) !=
+             WiiSave::CopyResult(0)))
+    {
+      FailManagedSession("The configured Wii data.bin save is invalid or belongs to another game");
+      return;
+    }
+
+    auto boot_session_data = std::make_unique<BootSessionData>();
+    if (replay_controller_tag && replay_controller_profile && !replay_controller_tag->empty())
+    {
+      const auto profile = Rollback::ParseBrawlControllerProfile(*replay_controller_tag,
+                                                                 *replay_controller_profile);
+      if (!profile)
+      {
+        FailManagedSession("The offline controller profile is invalid");
+        return;
+      }
+      boot_session_data->SetBrawlControllerProfiles({*profile});
+    }
+    if (disc.IsValid() && disc.GetTitleID() != 0 &&
+        (disc.GetPlatform() == DiscIO::Platform::WiiDisc ||
+         disc.GetPlatform() == DiscIO::Platform::WiiWAD))
+    {
+      boot_session_data->SetWiiSyncData(nullptr, {disc.GetTitleID()}, "", [] {});
+    }
+    ReportManagedStatus("preparing");
+    StartGame(*custom_game_path, ScanForSecondDisc::No, std::move(boot_session_data));
+    return;
+  }
 
   if (mode == "netplay_replay")
   {
@@ -2935,7 +3065,7 @@ void MainWindow::StartManagedNetPlay()
       else if (*game == "brawl")
       {
         launch_path =
-            File::GetUserPath(D_USER_IDX) + "Launcher" DIR_SEP "vBrawl Offline Launcher.dol";
+            File::GetUserPath(D_USER_IDX) + "Launcher" DIR_SEP "vBrawl Netplay Launcher.dol";
       }
       if (!File::Exists(launch_path))
       {
@@ -2998,7 +3128,7 @@ void MainWindow::StartManagedNetPlay()
                      static_cast<int>(replay_si_device));
     }
     auto boot_session_data = std::make_unique<BootSessionData>();
-    boot_session_data->SetBrawlReplay(*replay_path, project_plus);
+    boot_session_data->SetBrawlReplay(*replay_path);
     std::vector<Rollback::BrawlControllerProfile> replay_profiles;
     if (replay_controller_tag && replay_controller_profile && !replay_controller_tag->empty())
     {
@@ -3017,6 +3147,7 @@ void MainWindow::StartManagedNetPlay()
     StartGame(launch_path, ScanForSecondDisc::No, std::move(boot_session_data));
     return;
   }
+
   const auto seat_it = ticket.find("seat");
   const auto players_it = ticket.find("players");
   const auto game_revision_it = ticket.find("game_revision");
