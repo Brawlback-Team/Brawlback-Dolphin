@@ -79,7 +79,8 @@ void SConfig::Shutdown()
 
 SConfig::~SConfig()
 {
-  SaveSettings();
+  if (m_save_on_shutdown)
+    SaveSettings();
 }
 
 void SConfig::SaveSettings()

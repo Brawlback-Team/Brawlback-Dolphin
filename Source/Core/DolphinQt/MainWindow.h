@@ -86,7 +86,8 @@ class MainWindow final : public QMainWindow
 
 public:
   explicit MainWindow(Core::System& system, std::unique_ptr<BootParameters> boot_parameters,
-                      const std::string& movie_path, const std::string& brawlback_ticket_path);
+                      const std::string& movie_path, const std::string& brawlback_ticket_path,
+                      const std::string& settings_control_path);
   ~MainWindow() override;
 
   WindowSystemInfo GetWindowSystemInfo() const;
@@ -209,6 +210,18 @@ private:
   void PollManagedNetPlayReady();
   void ReportManagedStatus(const std::string& state, const std::string& reason = {});
   void FailManagedSession(const std::string& reason);
+  void SetManagedInternalResolution(int scale);
+  void SetManagedAspectRatio(int aspect_ratio);
+  void SetManagedShaderCompilationMode(int mode);
+  void SetManagedAntiAliasing(u32 samples, bool supersampling);
+  void SetManagedTextureFiltering(int mode, int anisotropy);
+  void SetManagedPostProcessingShader(const std::string& shader);
+  void SetManagedOnScreenDisplay(size_t toggle, bool enabled);
+  void SetManagedVolume(int volume);
+  void PollConfigureControl();
+  void PollManagedControl();
+  void OnManagedConfigChanged();
+  void ReportManagedSettings();
 
   void OnBootGameCubeIPL(DiscIO::Region region);
   void OnImportNANDBackup();
@@ -293,6 +306,10 @@ private:
     u16 game_revision = 0;
     u8 game_platform = 2;
     std::string status_path;
+    std::string control_path;
+    u64 applied_control_sequence = 0;
+    std::string last_status_state;
+    std::string last_status_reason;
     std::string replay_output_path;
     std::string replay_input_path;
     int seat = 0;
@@ -310,6 +327,15 @@ private:
     u32 aspect_ratio = 5;
     std::string video_backend = "D3D";
     u32 internal_resolution = 1;
+    u32 shader_compilation_mode = 3;
+    u32 msaa = 1;
+    bool ssaa = false;
+    int texture_filtering_mode = 0;
+    int max_anisotropy = -1;
+    std::string post_processing_shader;
+    // In the order of MANAGED_ON_SCREEN_DISPLAY in MainWindow.cpp.
+    std::array<bool, 4> on_screen_display{true, false, true, true};
+    int volume = 10;
     bool native_stress = false;
     u32 stress_interval = 1;
     std::optional<u32> rollback_window_override;
@@ -340,6 +366,9 @@ private:
     u64 status_sequence = 0;
   };
   std::optional<ManagedSession> m_managed_session;
+  // Dolphin opened from the client's Configure Dolphin, which changes only the volume this way.
+  std::string m_configure_control_path;
+  u64 m_configure_control_sequence = 0;
 
   SettingsWindow* m_settings_window = nullptr;
   // m_fifo_window doesn't set MainWindow as its parent so that the fifo can be focused without

@@ -39,6 +39,7 @@
 #include "Core/Boot/Boot.h"
 #include "Core/Config/MainSettings.h"
 #include "Core/Config/UISettings.h"
+#include "Core/ConfigManager.h"
 #include "Core/Core.h"
 #include "Core/ManagedLaunch/ManagedLaunchSchema.h"
 #include "Core/DolphinAnalytics.h"
@@ -375,6 +376,7 @@ int main(int argc, char* argv[])
     const bool hashed =
         ExportBrawlbackDiscHash(static_cast<const char*>(options.get("brawlback_disc_hash")),
                                 static_cast<const char*>(options.get("brawlback_disc_hash_output")));
+    SConfig::GetInstance().DisableSaveOnShutdown();
     UICommon::Shutdown();
     return hashed ? 0 : 1;
   }
@@ -390,6 +392,7 @@ int main(int argc, char* argv[])
     const bool exported = ExportBrawlbackGameList(
         static_cast<const char*>(options.get("brawlback_game_list")), additional_directories,
         additional_files);
+    SConfig::GetInstance().DisableSaveOnShutdown();
     UICommon::Shutdown();
     return exported ? 0 : 1;
   }
@@ -478,7 +481,8 @@ int main(int argc, char* argv[])
 
     MainWindow win{Core::System::GetInstance(), std::move(boot),
                    static_cast<const char*>(options.get("movie")),
-                   static_cast<const char*>(options.get("brawlback_ticket"))};
+                   static_cast<const char*>(options.get("brawlback_ticket")),
+                   static_cast<const char*>(options.get("brawlback_settings_control"))};
 
 #if defined(USE_ANALYTICS) && USE_ANALYTICS
     if (!managed_session && !Config::Get(Config::MAIN_ANALYTICS_PERMISSION_ASKED))

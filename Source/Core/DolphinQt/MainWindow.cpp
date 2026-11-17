@@ -24,6 +24,8 @@
 #include <fmt/format.h>
 #include <picojson.h>
 
+#include <array>
+#include <cmath>
 #include <future>
 #include <optional>
 #include <utility>
@@ -39,8 +41,10 @@
 #include <qpa/qplatformnativeinterface.h>
 #endif
 
+#include "AudioCommon/AudioCommon.h"
 #include "Common/CommonPaths.h"
 #include "Common/Config/Config.h"
+#include "Common/Contains.h"
 #include "Common/FileUtil.h"
 #include "Common/IniFile.h"
 #include "Common/JsonUtil.h"
@@ -155,6 +159,9 @@
 #include "UICommon/UICommon.h"
 
 #include "VideoCommon/NetPlayChatUI.h"
+#include "VideoCommon/OnScreenDisplay.h"
+#include "VideoCommon/PostProcessing.h"
+#include "VideoCommon/VideoConfig.h"
 
 #ifdef HAVE_XRANDR
 #include "UICommon/X11Utils.h"
@@ -178,6 +185,90 @@ static void InstallSignalHandler()
   sigaction(SIGTERM, &sa, nullptr);
 }
 #endif
+
+// The client offers the sample counts most GPUs support; Dolphin's Graphics window lists the GPU's.
+static bool IsManagedAntiAliasing(u32 samples)
+{
+  return samples == 1 || samples == 2 || samples == 4 || samples == 8;
+}
+
+static std::string AntiAliasingName(u32 samples, bool supersampling)
+{
+  if (samples <= 1)
+    return "None";
+  return fmt::format("{}x {}", samples, supersampling ? "SSAA" : "MSAA");
+}
+
+// The choices in Dolphin's Graphics window, which the client also offers. Returns nullptr for any
+// other pair of ForceTextureFiltering and MaxAnisotropy.
+static const char* TextureFilteringName(int mode, int anisotropy)
+{
+  static constexpr std::array<const char*, 5> LINEAR_NAMES{
+      "Force Linear and 1x Anisotropic", "Force Linear and 2x Anisotropic",
+      "Force Linear and 4x Anisotropic", "Force Linear and 8x Anisotropic",
+      "Force Linear and 16x Anisotropic"};
+  static constexpr std::array<const char*, 5> DEFAULT_NAMES{
+      "1x Anisotropic", "2x Anisotropic", "4x Anisotropic", "8x Anisotropic", "16x Anisotropic"};
+  if (mode == std::to_underlying(TextureFilteringMode::Default) && anisotropy == -1)
+    return "Default";
+  if (anisotropy < 0 || anisotropy >= static_cast<int>(DEFAULT_NAMES.size()))
+    return nullptr;
+  if (mode == std::to_underlying(TextureFilteringMode::Default))
+    return DEFAULT_NAMES[static_cast<size_t>(anisotropy)];
+  if (mode == std::to_underlying(TextureFilteringMode::Linear))
+    return LINEAR_NAMES[static_cast<size_t>(anisotropy)];
+  if (mode == std::to_underlying(TextureFilteringMode::Nearest) && anisotropy == 0)
+    return "Force Nearest and 1x Anisotropic";
+  return nullptr;
+}
+
+// The client has no window to configure a shader's options, so it offers only shaders without any.
+static bool IsManagedPostProcessingShader(const std::string& shader)
+{
+  if (shader.empty())
+    return true;
+  if (!Common::Contains(VideoCommon::PostProcessing::GetShaderList(), shader))
+    return false;
+  VideoCommon::PostProcessingConfiguration configuration;
+  configuration.LoadShader(shader);
+  return !configuration.HasOptions();
+}
+
+// The on-screen display toggles the client offers, in the order of
+// ManagedSession::on_screen_display.
+struct ManagedOnScreenDisplayToggle
+{
+  const char* key;
+  const Config::Info<bool>* setting;
+  const char* name;
+  // The chat hotkeys hide and show the chat in the CurrentRun layer only, which should not change
+  // the saved setting.
+  bool base_layer;
+};
+
+static const std::array<ManagedOnScreenDisplayToggle, 4> MANAGED_ON_SCREEN_DISPLAY{{
+    {"showFps", &Config::GFX_SHOW_FPS, "Show FPS", false},
+    {"showFrameTimes", &Config::GFX_SHOW_FTIMES, "Show Frame Times", false},
+    {"showNetplayPing", &Config::GFX_SHOW_NETPLAY_PING, "Show NetPlay Ping", false},
+    {"showNetplayChat", &Config::GFX_SHOW_NETPLAY_MESSAGES, "Show NetPlay Chat", true},
+}};
+
+static bool GetManagedOnScreenDisplay(const ManagedOnScreenDisplayToggle& toggle)
+{
+  return toggle.base_layer ? Config::GetBase(*toggle.setting) : Config::Get(*toggle.setting);
+}
+
+// Reads the volume from a control file's settings. Dolphin's slider runs from 0 to 100.
+static std::optional<int> ManagedControlVolume(const picojson::object& values)
+{
+  const auto volume = values.find("volume");
+  if (volume == values.end() || !volume->second.is<double>())
+    return std::nullopt;
+  const double value = volume->second.get<double>();
+  if (value < 0.0 || value > 100.0 || value != std::floor(value))
+    return std::nullopt;
+  return static_cast<int>(value);
+}
 
 static void SetManagedDefaultIso(const std::string& path)
 {
@@ -268,7 +359,8 @@ static std::vector<std::string> StringListToStdVector(const QStringList& list)
 }
 
 MainWindow::MainWindow(Core::System& system, std::unique_ptr<BootParameters> boot_parameters,
-                       const std::string& movie_path, const std::string& brawlback_ticket_path)
+                       const std::string& movie_path, const std::string& brawlback_ticket_path,
+                       const std::string& settings_control_path)
     : QMainWindow(nullptr), m_system(system)
 {
   setWindowTitle(QString::fromStdString(Common::GetScmRevStr()));
@@ -321,6 +413,13 @@ MainWindow::MainWindow(Core::System& system, std::unique_ptr<BootParameters> boo
     m_managed_session.emplace();
     m_managed_session->ticket_path = brawlback_ticket_path;
     QTimer::singleShot(0, this, &MainWindow::StartManagedNetPlay);
+  }
+  else if (!settings_control_path.empty())
+  {
+    m_configure_control_path = settings_control_path;
+    auto* const control_timer = new QTimer(this);
+    connect(control_timer, &QTimer::timeout, this, &MainWindow::PollConfigureControl);
+    control_timer->start(200);
   }
 
 #ifdef USE_RETRO_ACHIEVEMENTS
@@ -1939,6 +2038,32 @@ void MainWindow::ReportManagedStatus(const std::string& state, const std::string
   status["state"] = picojson::value(state);
   status["reason"] = picojson::value(reason);
   status["processId"] = picojson::value(static_cast<double>(QCoreApplication::applicationPid()));
+  picojson::object settings;
+  settings["internalResolution"] = picojson::value(static_cast<double>(m_managed_session->internal_resolution));
+  settings["aspectRatio"] = picojson::value(static_cast<double>(m_managed_session->aspect_ratio));
+  settings["shaderCompilationMode"] =
+      picojson::value(static_cast<double>(m_managed_session->shader_compilation_mode));
+  picojson::object anti_aliasing;
+  anti_aliasing["samples"] = picojson::value(static_cast<double>(m_managed_session->msaa));
+  anti_aliasing["supersampling"] = picojson::value(m_managed_session->ssaa);
+  settings["antiAliasing"] = picojson::value(anti_aliasing);
+  picojson::object texture_filtering;
+  texture_filtering["mode"] =
+      picojson::value(static_cast<double>(m_managed_session->texture_filtering_mode));
+  texture_filtering["anisotropy"] =
+      picojson::value(static_cast<double>(m_managed_session->max_anisotropy));
+  settings["textureFiltering"] = picojson::value(texture_filtering);
+  settings["postProcessingShader"] = picojson::value(m_managed_session->post_processing_shader);
+  for (size_t i = 0; i < MANAGED_ON_SCREEN_DISPLAY.size(); ++i)
+  {
+    settings[MANAGED_ON_SCREEN_DISPLAY[i].key] =
+        picojson::value(m_managed_session->on_screen_display[i]);
+  }
+  settings["volume"] = picojson::value(static_cast<double>(m_managed_session->volume));
+  status["settings"] = picojson::value(settings);
+  status["appliedControlSequence"] = picojson::value(static_cast<double>(m_managed_session->applied_control_sequence));
+  m_managed_session->last_status_state = state;
+  m_managed_session->last_status_reason = reason;
   if (state == "failed")
     status["errorCode"] = picojson::value("managed_session_failed");
   const std::string temporary_path = m_managed_session->status_path + ".tmp";
@@ -1958,6 +2083,437 @@ void MainWindow::ReportManagedStatus(const std::string& state, const std::string
     NOTICE_LOG_FMT(NETPLAY, "Managed launch status: {}{}", state,
                    reason.empty() ? "" : fmt::format(" ({})", reason));
   }
+}
+
+void MainWindow::SetManagedInternalResolution(int scale)
+{
+  // Updated first: each change below can run OnManagedConfigChanged before the next one happens.
+  m_managed_session->internal_resolution = static_cast<u32>(scale);
+  Config::SetCurrent(Config::GFX_EFB_SCALE, scale);
+  // The client ends a session by killing the process, so this cannot wait for a clean exit.
+  Config::SetBase(Config::GFX_EFB_SCALE, scale);
+  Config::Save();
+}
+
+void MainWindow::SetManagedAspectRatio(int aspect_ratio)
+{
+  // Updated first: each change below can run OnManagedConfigChanged before the next one happens.
+  m_managed_session->aspect_ratio = static_cast<u32>(aspect_ratio);
+  const AspectMode mode = static_cast<AspectMode>(aspect_ratio);
+  Config::SetCurrent(Config::GFX_ASPECT_RATIO, mode);
+  // The client ends a session by killing the process, so this cannot wait for a clean exit.
+  Config::SetBase(Config::GFX_ASPECT_RATIO, mode);
+  Config::Save();
+}
+
+void MainWindow::SetManagedShaderCompilationMode(int mode)
+{
+  // Updated first: each change below can run OnManagedConfigChanged before the next one happens.
+  m_managed_session->shader_compilation_mode = static_cast<u32>(mode);
+  const ShaderCompilationMode shader_mode = static_cast<ShaderCompilationMode>(mode);
+  Config::SetCurrent(Config::GFX_SHADER_COMPILATION_MODE, shader_mode);
+  // The client ends a session by killing the process, so this cannot wait for a clean exit.
+  Config::SetBase(Config::GFX_SHADER_COMPILATION_MODE, shader_mode);
+  Config::Save();
+}
+
+void MainWindow::SetManagedAntiAliasing(u32 samples, bool supersampling)
+{
+  // Updated first: each change below can run OnManagedConfigChanged before the next one happens.
+  m_managed_session->msaa = samples;
+  m_managed_session->ssaa = supersampling;
+  Config::SetCurrent(Config::GFX_MSAA, samples);
+  Config::SetCurrent(Config::GFX_SSAA, supersampling);
+  // The client ends a session by killing the process, so this cannot wait for a clean exit.
+  Config::SetBase(Config::GFX_MSAA, samples);
+  Config::SetBase(Config::GFX_SSAA, supersampling);
+  Config::Save();
+}
+
+void MainWindow::SetManagedTextureFiltering(int mode, int anisotropy)
+{
+  // Updated first: each change below can run OnManagedConfigChanged before the next one happens.
+  m_managed_session->texture_filtering_mode = mode;
+  m_managed_session->max_anisotropy = anisotropy;
+  const auto filtering_mode = static_cast<TextureFilteringMode>(mode);
+  const auto anisotropy_mode = static_cast<AnisotropicFilteringMode>(anisotropy);
+  Config::SetCurrent(Config::GFX_ENHANCE_FORCE_TEXTURE_FILTERING, filtering_mode);
+  Config::SetCurrent(Config::GFX_ENHANCE_MAX_ANISOTROPY, anisotropy_mode);
+  // The client ends a session by killing the process, so this cannot wait for a clean exit.
+  Config::SetBase(Config::GFX_ENHANCE_FORCE_TEXTURE_FILTERING, filtering_mode);
+  Config::SetBase(Config::GFX_ENHANCE_MAX_ANISOTROPY, anisotropy_mode);
+  Config::Save();
+}
+
+void MainWindow::SetManagedPostProcessingShader(const std::string& shader)
+{
+  // Updated first: each change below can run OnManagedConfigChanged before the next one happens.
+  m_managed_session->post_processing_shader = shader;
+  Config::SetCurrent(Config::GFX_ENHANCE_POST_SHADER, shader);
+  // The client ends a session by killing the process, so this cannot wait for a clean exit.
+  Config::SetBase(Config::GFX_ENHANCE_POST_SHADER, shader);
+  Config::Save();
+}
+
+void MainWindow::SetManagedOnScreenDisplay(size_t toggle, bool enabled)
+{
+  // Updated first: each change below can run OnManagedConfigChanged before the next one happens.
+  m_managed_session->on_screen_display[toggle] = enabled;
+  const Config::Info<bool>& setting = *MANAGED_ON_SCREEN_DISPLAY[toggle].setting;
+  Config::SetCurrent(setting, enabled);
+  // The client ends a session by killing the process, so this cannot wait for a clean exit.
+  Config::SetBase(setting, enabled);
+  Config::Save();
+}
+
+void MainWindow::SetManagedVolume(int volume)
+{
+  // Updated first: each change below can run OnManagedConfigChanged before the next one happens.
+  if (m_managed_session)
+    m_managed_session->volume = volume;
+  // As Dolphin's own slider does, so a later change there still reaches Dolphin.ini.
+  Config::SetBaseOrCurrent(Config::MAIN_AUDIO_VOLUME, volume);
+  // The client ends a session by killing the process, so this cannot wait for a clean exit.
+  Config::Save();
+  AudioCommon::UpdateSoundStream(m_system);
+}
+
+void MainWindow::PollConfigureControl()
+{
+  // The client replaces this file atomically, so a failed read is retried by the next poll.
+  picojson::value root;
+  std::string error;
+  if (!File::Exists(m_configure_control_path) ||
+      !JsonFromFile(m_configure_control_path, &root, &error) || !root.is<picojson::object>())
+  {
+    return;
+  }
+  const picojson::object& control = root.get<picojson::object>();
+  const auto schema_version = control.find("schemaVersion");
+  const auto sequence = control.find("sequence");
+  const auto settings = control.find("settings");
+  if (schema_version == control.end() || !schema_version->second.is<double>() ||
+      schema_version->second.get<double>() != 1.0 || sequence == control.end() ||
+      !sequence->second.is<double>() || settings == control.end() ||
+      !settings->second.is<picojson::object>())
+  {
+    return;
+  }
+  const u64 control_sequence = static_cast<u64>(sequence->second.get<double>());
+  if (control_sequence <= m_configure_control_sequence)
+    return;
+  m_configure_control_sequence = control_sequence;
+  if (const auto volume = ManagedControlVolume(settings->second.get<picojson::object>()))
+  {
+    SetManagedVolume(*volume);
+    OSD::AddMessage(fmt::format("Volume: {}%", *volume));
+  }
+}
+
+void MainWindow::PollManagedControl()
+{
+  // The session has no identity to compare against until its status path has been published.
+  if (!m_managed_session || m_managed_session->status_path.empty() ||
+      !File::Exists(m_managed_session->control_path))
+  {
+    return;
+  }
+
+  // The client replaces this file atomically, so a failed read is retried by the next poll.
+  picojson::value root;
+  std::string error;
+  if (!JsonFromFile(m_managed_session->control_path, &root, &error) ||
+      !root.is<picojson::object>())
+  {
+    return;
+  }
+  const picojson::object& control = root.get<picojson::object>();
+  const auto schema_version = control.find("schemaVersion");
+  const auto match_id = control.find("matchId");
+  const auto sequence = control.find("sequence");
+  const auto settings = control.find("settings");
+  if (schema_version == control.end() || !schema_version->second.is<double>() ||
+      schema_version->second.get<double>() != 1.0 || match_id == control.end() ||
+      !match_id->second.is<std::string>() ||
+      match_id->second.get<std::string>() != m_managed_session->match_id ||
+      sequence == control.end() || !sequence->second.is<double>() || settings == control.end() ||
+      !settings->second.is<picojson::object>())
+  {
+    return;
+  }
+  const u64 control_sequence = static_cast<u64>(sequence->second.get<double>());
+  if (control_sequence <= m_managed_session->applied_control_sequence)
+    return;
+
+  // A rejected value is still acknowledged, so the report below corrects the client's display.
+  m_managed_session->applied_control_sequence = control_sequence;
+  const picojson::object& values = settings->second.get<picojson::object>();
+  const auto internal_resolution = values.find("internalResolution");
+  if (internal_resolution != values.end() && internal_resolution->second.is<double>())
+  {
+    const double scale = internal_resolution->second.get<double>();
+    if (scale >= 0.0 && scale <= 12.0 && scale == std::floor(scale))
+    {
+      SetManagedInternalResolution(static_cast<int>(scale));
+      OSD::AddMessage(scale == 0.0 ? std::string{"Internal Resolution: Auto (integral)"} :
+                      scale == 1.0 ? std::string{"Internal Resolution: Native"} :
+                                     fmt::format("Internal Resolution: {}x", static_cast<int>(scale)));
+    }
+  }
+  const auto aspect_ratio = values.find("aspectRatio");
+  if (aspect_ratio != values.end() && aspect_ratio->second.is<double>())
+  {
+    const double mode = aspect_ratio->second.get<double>();
+    if (mode >= 0.0 && mode <= 5.0 && mode == std::floor(mode))
+    {
+      static constexpr std::array<const char*, 6> ASPECT_RATIO_NAMES{
+          "Auto",
+          "Force 16:9",
+          "Force 4:3",
+          "Stretch to Window",
+          "Force 19:15 (P+)",
+          "Force 69:40 (P+ Widescreen)",
+      };
+      SetManagedAspectRatio(static_cast<int>(mode));
+      OSD::AddMessage(
+          fmt::format("Aspect Ratio: {}", ASPECT_RATIO_NAMES[static_cast<size_t>(mode)]));
+    }
+  }
+  const auto shader_compilation_mode = values.find("shaderCompilationMode");
+  if (shader_compilation_mode != values.end() && shader_compilation_mode->second.is<double>())
+  {
+    const double mode = shader_compilation_mode->second.get<double>();
+    if (mode >= 0.0 && mode <= 3.0 && mode == std::floor(mode))
+    {
+      static constexpr std::array<const char*, 4> SHADER_COMPILATION_MODE_NAMES{
+          "Specialized",
+          "Exclusive Ubershaders",
+          "Hybrid Ubershaders",
+          "Skip Drawing",
+      };
+      SetManagedShaderCompilationMode(static_cast<int>(mode));
+      OSD::AddMessage(fmt::format("Shaders: {}",
+                                  SHADER_COMPILATION_MODE_NAMES[static_cast<size_t>(mode)]));
+    }
+  }
+  const auto anti_aliasing = values.find("antiAliasing");
+  if (anti_aliasing != values.end() && anti_aliasing->second.is<picojson::object>())
+  {
+    const picojson::object& value = anti_aliasing->second.get<picojson::object>();
+    const auto samples_it = value.find("samples");
+    const auto supersampling_it = value.find("supersampling");
+    if (samples_it != value.end() && samples_it->second.is<double>() &&
+        supersampling_it != value.end() && supersampling_it->second.is<bool>())
+    {
+      const double samples = samples_it->second.get<double>();
+      const bool supersampling = supersampling_it->second.get<bool>();
+      if (samples == std::floor(samples) && IsManagedAntiAliasing(static_cast<u32>(samples)))
+      {
+        const u32 sample_count = static_cast<u32>(samples);
+        // Dolphin quietly falls back to none for a mode the GPU lacks, so say so instead.
+        const bool supported =
+            sample_count == 1 || (Common::Contains(g_backend_info.AAModes, sample_count) &&
+                                  (!supersampling || g_backend_info.bSupportsSSAA));
+        if (supported)
+        {
+          SetManagedAntiAliasing(sample_count, supersampling);
+          OSD::AddMessage(
+              fmt::format("Anti-Aliasing: {}", AntiAliasingName(sample_count, supersampling)));
+        }
+        else
+        {
+          OSD::AddMessage(fmt::format("Anti-Aliasing: {} isn't supported by this GPU",
+                                      AntiAliasingName(sample_count, supersampling)));
+        }
+      }
+    }
+  }
+  const auto texture_filtering = values.find("textureFiltering");
+  if (texture_filtering != values.end() && texture_filtering->second.is<picojson::object>())
+  {
+    const picojson::object& value = texture_filtering->second.get<picojson::object>();
+    const auto mode_it = value.find("mode");
+    const auto anisotropy_it = value.find("anisotropy");
+    if (mode_it != value.end() && mode_it->second.is<double>() && anisotropy_it != value.end() &&
+        anisotropy_it->second.is<double>())
+    {
+      const double mode = mode_it->second.get<double>();
+      const double anisotropy = anisotropy_it->second.get<double>();
+      const char* const name =
+          mode == std::floor(mode) && anisotropy == std::floor(anisotropy) ?
+              TextureFilteringName(static_cast<int>(mode), static_cast<int>(anisotropy)) :
+              nullptr;
+      if (name)
+      {
+        SetManagedTextureFiltering(static_cast<int>(mode), static_cast<int>(anisotropy));
+        OSD::AddMessage(fmt::format("Texture Filtering: {}", name));
+      }
+    }
+  }
+  const auto post_processing_shader = values.find("postProcessingShader");
+  if (post_processing_shader != values.end() && post_processing_shader->second.is<std::string>())
+  {
+    const std::string& shader = post_processing_shader->second.get<std::string>();
+    if (IsManagedPostProcessingShader(shader))
+    {
+      SetManagedPostProcessingShader(shader);
+      OSD::AddMessage(
+          fmt::format("Post-Processing Effect: {}", shader.empty() ? "None" : shader));
+    }
+  }
+  if (const auto volume = ManagedControlVolume(values))
+  {
+    SetManagedVolume(*volume);
+    OSD::AddMessage(fmt::format("Volume: {}%", *volume));
+  }
+  for (size_t i = 0; i < MANAGED_ON_SCREEN_DISPLAY.size(); ++i)
+  {
+    const auto value = values.find(MANAGED_ON_SCREEN_DISPLAY[i].key);
+    if (value != values.end() && value->second.is<bool>())
+    {
+      const bool enabled = value->second.get<bool>();
+      SetManagedOnScreenDisplay(i, enabled);
+      OSD::AddMessage(
+          fmt::format("{}: {}", MANAGED_ON_SCREEN_DISPLAY[i].name, enabled ? "On" : "Off"));
+    }
+  }
+  ReportManagedSettings();
+}
+
+void MainWindow::OnManagedConfigChanged()
+{
+  if (!m_managed_session)
+    return;
+  bool changed = false;
+  const int scale = Config::Get(Config::GFX_EFB_SCALE);
+  const int session_scale = static_cast<int>(m_managed_session->internal_resolution);
+  if (scale != session_scale)
+  {
+    // The resolution hotkey has no upper limit, but the client and the Graphics window stop at 12.
+    if (scale < 0 || scale > 12)
+    {
+      Config::SetCurrent(Config::GFX_EFB_SCALE, session_scale);
+    }
+    else
+    {
+      SetManagedInternalResolution(scale);
+      changed = true;
+    }
+  }
+  const int aspect_ratio = static_cast<int>(Config::Get(Config::GFX_ASPECT_RATIO));
+  const int session_aspect_ratio = static_cast<int>(m_managed_session->aspect_ratio);
+  if (aspect_ratio != session_aspect_ratio)
+  {
+    // The client has no selection for the custom modes, so a session stays on one it can show.
+    if (aspect_ratio < 0 || aspect_ratio > 5)
+    {
+      Config::SetCurrent(Config::GFX_ASPECT_RATIO, static_cast<AspectMode>(session_aspect_ratio));
+    }
+    else
+    {
+      SetManagedAspectRatio(aspect_ratio);
+      changed = true;
+    }
+  }
+  const int shader_compilation_mode =
+      static_cast<int>(Config::Get(Config::GFX_SHADER_COMPILATION_MODE));
+  const int session_shader_compilation_mode =
+      static_cast<int>(m_managed_session->shader_compilation_mode);
+  if (shader_compilation_mode != session_shader_compilation_mode)
+  {
+    // Only a hand-edited GFX.ini can hold a value outside Dolphin's four modes.
+    if (shader_compilation_mode < 0 || shader_compilation_mode > 3)
+    {
+      Config::SetCurrent(Config::GFX_SHADER_COMPILATION_MODE,
+                         static_cast<ShaderCompilationMode>(session_shader_compilation_mode));
+    }
+    else
+    {
+      SetManagedShaderCompilationMode(shader_compilation_mode);
+      changed = true;
+    }
+  }
+  const u32 msaa = Config::Get(Config::GFX_MSAA);
+  const bool ssaa = Config::Get(Config::GFX_SSAA);
+  if (msaa != m_managed_session->msaa || ssaa != m_managed_session->ssaa)
+  {
+    // The client has no selection for higher sample counts, so a session stays on one it can show.
+    if (IsManagedAntiAliasing(msaa))
+    {
+      SetManagedAntiAliasing(msaa, ssaa);
+      changed = true;
+    }
+    else
+    {
+      Config::SetCurrent(Config::GFX_MSAA, m_managed_session->msaa);
+      Config::SetCurrent(Config::GFX_SSAA, m_managed_session->ssaa);
+    }
+  }
+  const int texture_filtering_mode =
+      std::to_underlying(Config::Get(Config::GFX_ENHANCE_FORCE_TEXTURE_FILTERING));
+  const int max_anisotropy = std::to_underlying(Config::Get(Config::GFX_ENHANCE_MAX_ANISOTROPY));
+  if (texture_filtering_mode != m_managed_session->texture_filtering_mode ||
+      max_anisotropy != m_managed_session->max_anisotropy)
+  {
+    // Only a hand-edited GFX.ini can hold a pair the Graphics window does not offer.
+    if (TextureFilteringName(texture_filtering_mode, max_anisotropy))
+    {
+      SetManagedTextureFiltering(texture_filtering_mode, max_anisotropy);
+      changed = true;
+    }
+    else
+    {
+      Config::SetCurrent(
+          Config::GFX_ENHANCE_FORCE_TEXTURE_FILTERING,
+          static_cast<TextureFilteringMode>(m_managed_session->texture_filtering_mode));
+      Config::SetCurrent(Config::GFX_ENHANCE_MAX_ANISOTROPY,
+                         static_cast<AnisotropicFilteringMode>(m_managed_session->max_anisotropy));
+    }
+  }
+  const std::string post_processing_shader = Config::Get(Config::GFX_ENHANCE_POST_SHADER);
+  if (post_processing_shader != m_managed_session->post_processing_shader)
+  {
+    // The client cannot configure a shader's options, so a session stays on one without any.
+    if (IsManagedPostProcessingShader(post_processing_shader))
+    {
+      SetManagedPostProcessingShader(post_processing_shader);
+      changed = true;
+    }
+    else
+    {
+      Config::SetCurrent(Config::GFX_ENHANCE_POST_SHADER,
+                         m_managed_session->post_processing_shader);
+    }
+  }
+  for (size_t i = 0; i < MANAGED_ON_SCREEN_DISPLAY.size(); ++i)
+  {
+    const bool enabled = GetManagedOnScreenDisplay(MANAGED_ON_SCREEN_DISPLAY[i]);
+    if (enabled != m_managed_session->on_screen_display[i])
+    {
+      // Saved now, since the client ends a session by killing the process.
+      SetManagedOnScreenDisplay(i, enabled);
+      changed = true;
+    }
+  }
+  // Dolphin's volume hotkeys and slider both stay within 0 to 100.
+  const int volume = Config::Get(Config::MAIN_AUDIO_VOLUME);
+  if (volume != m_managed_session->volume)
+  {
+    SetManagedVolume(volume);
+    changed = true;
+  }
+  if (changed)
+    ReportManagedSettings();
+}
+
+void MainWindow::ReportManagedSettings()
+{
+  // Nothing has been published yet; the first status carries the current settings.
+  if (m_managed_session->last_status_state.empty())
+    return;
+  const std::string state = m_managed_session->last_status_state;
+  const std::string reason = m_managed_session->last_status_reason;
+  ReportManagedStatus(state, reason);
 }
 
 void MainWindow::FailManagedSession(const std::string& reason)
@@ -2119,7 +2675,7 @@ void MainWindow::StartManagedNetPlay()
     return;
   }
 
-  if (aspect_ratio < 0.0 || aspect_ratio > 5.0 || internal_resolution < 1.0 ||
+  if (aspect_ratio < 0.0 || aspect_ratio > 5.0 || internal_resolution < 0.0 ||
       internal_resolution > 12.0 ||
       (selected_video_backend != "D3D" && selected_video_backend != "D3D12" &&
        selected_video_backend != "Vulkan" && selected_video_backend != "OGL"))
@@ -2134,8 +2690,39 @@ void MainWindow::StartManagedNetPlay()
   Config::SetCurrent(Config::GFX_ASPECT_RATIO,
                      static_cast<AspectMode>(m_managed_session->aspect_ratio));
   Config::SetCurrent(Config::MAIN_GFX_BACKEND, m_managed_session->video_backend);
-  Config::SetCurrent(Config::GFX_EFB_SCALE,
-                     static_cast<int>(m_managed_session->internal_resolution));
+  SetManagedInternalResolution(static_cast<int>(internal_resolution));
+  // Not in the ticket: the client keeps GFX.ini current while Dolphin is closed, so it is already
+  // the client's selection.
+  const int shader_compilation_mode =
+      static_cast<int>(Config::Get(Config::GFX_SHADER_COMPILATION_MODE));
+  if (shader_compilation_mode >= 0 && shader_compilation_mode <= 3)
+    m_managed_session->shader_compilation_mode = static_cast<u32>(shader_compilation_mode);
+  else
+    SetManagedShaderCompilationMode(static_cast<int>(m_managed_session->shader_compilation_mode));
+  // Also from GFX.ini. A value the client cannot show is kept for the session, and the client keeps
+  // its own selection.
+  m_managed_session->msaa = Config::Get(Config::GFX_MSAA);
+  m_managed_session->ssaa = Config::Get(Config::GFX_SSAA);
+  m_managed_session->texture_filtering_mode =
+      std::to_underlying(Config::Get(Config::GFX_ENHANCE_FORCE_TEXTURE_FILTERING));
+  m_managed_session->max_anisotropy =
+      std::to_underlying(Config::Get(Config::GFX_ENHANCE_MAX_ANISOTROPY));
+  m_managed_session->post_processing_shader = Config::Get(Config::GFX_ENHANCE_POST_SHADER);
+  for (size_t i = 0; i < MANAGED_ON_SCREEN_DISPLAY.size(); ++i)
+  {
+    m_managed_session->on_screen_display[i] =
+        GetManagedOnScreenDisplay(MANAGED_ON_SCREEN_DISPLAY[i]);
+  }
+  m_managed_session->volume = Config::Get(Config::MAIN_AUDIO_VOLUME);
+  connect(&Settings::Instance(), &Settings::ConfigChanged, this,
+          &MainWindow::OnManagedConfigChanged);
+  if (const auto control_path = read_string("control_path"))
+  {
+    m_managed_session->control_path = *control_path;
+    auto* const control_timer = new QTimer(this);
+    connect(control_timer, &QTimer::timeout, this, &MainWindow::PollManagedControl);
+    control_timer->start(200);
+  }
   NOTICE_LOG_FMT(NETPLAY,
                  "Managed launch graphics: backend={} internal_resolution={} aspect_ratio={}",
                  m_managed_session->video_backend, m_managed_session->internal_resolution,

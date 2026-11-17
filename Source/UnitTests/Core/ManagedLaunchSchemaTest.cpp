@@ -151,6 +151,40 @@ TEST(ManagedLaunchSchema, AcceptsConfigDrivenLauncherFields)
   EXPECT_FALSE(ValidateTicket(launcher));
 }
 
+TEST(ManagedLaunchSchema, AcceptsControlPathAndAutoResolution)
+{
+  // Setup: a ticket with a control path and Auto resolution.
+  picojson::value netplay = Parse(VALID_TICKET);
+  picojson::object& ticket = netplay.get<picojson::object>();
+  ticket["control_path"] = picojson::value{std::string{"status/match.control.json"}};
+  ticket["internal_resolution"] = picojson::value{0.0};
+
+  // System under test
+  const ValidationResult accepted = ValidateTicket(netplay);
+
+  // Validation
+  EXPECT_TRUE(accepted) << accepted.error;
+
+  // Setup: a resolution above the maximum.
+  ticket["internal_resolution"] = picojson::value{13.0};
+
+  // System under test
+  const ValidationResult resolution_too_high = ValidateTicket(netplay);
+
+  // Validation
+  EXPECT_FALSE(resolution_too_high);
+
+  // Setup: a control path that is not a string.
+  ticket["internal_resolution"] = picojson::value{1.0};
+  ticket["control_path"] = picojson::value{true};
+
+  // System under test
+  const ValidationResult invalid_control_path = ValidateTicket(netplay);
+
+  // Validation
+  EXPECT_FALSE(invalid_control_path);
+}
+
 TEST(ManagedLaunchSchema, ReplayControllerTagAndProfileMustBePaired)
 {
   picojson::value replay = Parse(VALID_REPLAY_TICKET);
