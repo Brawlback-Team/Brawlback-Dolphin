@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 
 #include "Common/FileUtil.h"
+#include "Core/BrawlLaunchers.h"
 #include "UICommon/GameFile.h"
 
 TEST(GameFile, WindowsExecutablePathUsesFileNameForGameID)
@@ -14,7 +15,7 @@ TEST(GameFile, WindowsExecutablePathUsesFileNameForGameID)
   const std::string temp_dir = File::CreateTempDir();
   ASSERT_FALSE(temp_dir.empty());
 
-  const std::string launcher_path = temp_dir + "/vBrawl Netplay Launcher.dol";
+  const std::string launcher_path = temp_dir + "/" + BrawlLaunchers::NETPLAY_FILE_NAME;
   ASSERT_TRUE(File::CreateEmptyFile(launcher_path));
 
   std::string windows_path = launcher_path;
@@ -22,8 +23,8 @@ TEST(GameFile, WindowsExecutablePathUsesFileNameForGameID)
   const UICommon::GameFile game_file(windows_path);
 
   EXPECT_TRUE(game_file.IsValid());
-  EXPECT_EQ(game_file.GetFileName(), "vBrawl Netplay Launcher.dol");
-  EXPECT_EQ(game_file.GetGameID(), "ID-vBrawl Netplay Launcher");
+  EXPECT_EQ(game_file.GetFileName(), BrawlLaunchers::NETPLAY_FILE_NAME);
+  EXPECT_EQ(game_file.GetGameID(), BrawlLaunchers::NETPLAY_GAME_ID);
 
   File::DeleteDirRecursively(temp_dir);
 }
