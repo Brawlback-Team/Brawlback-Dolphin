@@ -497,8 +497,32 @@ void Gekko::MessageSystem::SendDataTo(NetData* pkt, GekkoNetAdapter* host)
     }
 }
 
+namespace
+{
+    bool BodyMatchesType(Gekko::PacketType type, Gekko::MsgBody* body)
+    {
+        switch (type)
+        {
+        case Gekko::Inputs:
+        case Gekko::SpectatorInputs: return dynamic_cast<Gekko::InputMsg*>(body) != nullptr;
+        case Gekko::InputAck:        return dynamic_cast<Gekko::InputAckMsg*>(body) != nullptr;
+        case Gekko::SyncRequest:
+        case Gekko::SyncResponse:    return dynamic_cast<Gekko::SyncMsg*>(body) != nullptr;
+        case Gekko::SessionHealth:   return dynamic_cast<Gekko::SessionHealthMsg*>(body) != nullptr;
+        case Gekko::NetworkHealth:   return dynamic_cast<Gekko::NetworkHealthMsg*>(body) != nullptr;
+        default:                     return false;
+        }
+    }
+}
+
 void Gekko::MessageSystem::ParsePacket(NetAddress& addr, NetPacket& pkt, u32 packet_size)
 {
+    // header.type and the body's serialized type id are decoded independently, so a peer can
+    // pair any header with any body. Every handler below casts the body unchecked.
+    if (!pkt.body || !BodyMatchesType(pkt.header.type, pkt.body.get())) {
+        return;
+    }
+
     u64 now = TimeSinceEpoch();
     // update receive timers.
     std::vector<std::unique_ptr<Player>>* current = &remotes;
@@ -528,6 +552,8 @@ void Gekko::MessageSystem::ParsePacket(NetAddress& addr, NetPacket& pkt, u32 pac
     else {
         switch (pkt.header.type)
         {
+        case SyncRequest:
+            return;
         case SyncResponse:
             OnSyncResponse(addr, pkt);
             return;
@@ -643,6 +669,10 @@ void Gekko::MessageSystem::OnInputs(NetAddress& addr, NetPacket& pkt)
 
     // RLE decompress if the sender compressed this packet
     if (body->compressed) {
+        if (body->inputs.size() % 2 != 0) {
+            return;
+        }
+
         auto decompressed = Compression::RLEDecode(body->inputs.data(), (u32)body->inputs.size());
         body->inputs = std::move(decompressed);
     }
@@ -653,6 +683,10 @@ void Gekko::MessageSystem::OnInputs(NetAddress& addr, NetPacket& pkt)
     const bool is_spectator = (pkt.header.type == SpectatorInputs);
 
     if (is_spectator) {
+        if ((u64)input_count * _num_players * _input_size > body->inputs.size()) {
+            return;
+        }
+
         for (u32 frame_idx = 0; frame_idx < input_count; frame_idx++) {
             const Frame recv_frame = start_frame + frame_idx;
             const u32 frame_offset = frame_idx * _num_players * _input_size;
@@ -665,6 +699,10 @@ void Gekko::MessageSystem::OnInputs(NetAddress& addr, NetPacket& pkt)
     } else {
         auto handles = GetRemoteHandlesForAddress(&addr);
         const u32 player_count = (u32)handles.size();
+
+        if ((u64)input_count * player_count * _input_size > body->inputs.size()) {
+            return;
+        }
 
         for (u32 i = 0; i < player_count; i++) {
             const u32 player_offset = i * input_count * _input_size;
