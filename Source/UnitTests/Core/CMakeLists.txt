@@ -30,9 +30,12 @@ if(_M_X86_64)
   add_dolphin_test(PowerPCTest
     PowerPC/DivUtilsTest.cpp
     PowerPC/PageTableHostMappingTest.cpp
+    PowerPC/Jit64Common/BackPatchTableTest.cpp
     PowerPC/Jit64Common/ConvertDoubleToSingle.cpp
     PowerPC/Jit64Common/Fres.cpp
     PowerPC/Jit64Common/Frsqrte.cpp
+    PowerPC/Jit64Common/MaddExactProduct.cpp
+    PowerPC/Jit64Common/MaddTieFastPath.cpp
   )
 elseif(_M_ARM_64)
   add_dolphin_test(PowerPCTest

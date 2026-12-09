@@ -346,6 +346,14 @@ void Jit64::fp_arith(UGeckoInstruction inst)
     FinalizeDoubleResult(Rd, R(dest));
 }
 
+// The even-tie test of an accurate single-precision madd's result (bits & 0x1fffffff ==
+// 0x10000000), both lanes: shifted left by 35, a tie leaves only the sign bit.
+alignas(16) static const u64 madd_tie_bits[2] = {0x8000000000000000ULL, 0x8000000000000000ULL};
+// Without FMA instructions, std::fma rounds in software and ignores MXCSR. With flush-to-zero on
+// (FPSCR.NI, which Brawl sets) it can return a denormal where the real instruction would give a
+// signed zero. Multiplying by 1.0 is exact for everything else, so it only changes that case.
+alignas(16) static const double madd_one[2] = {1.0, 1.0};
+
 void Jit64::fmaddXX(UGeckoInstruction inst)
 {
   INSTRUCTION_START
@@ -367,12 +375,26 @@ void Jit64::fmaddXX(UGeckoInstruction inst)
   // is created on a CPU that has FMA instructions and then gets played back on a CPU that doesn't.
   // (Or if the user just really wants to override the setting and knows how to do so.)
   const bool use_fma = Config::Get(Config::SESSION_USE_FMA);
-  const bool software_fma = use_fma && !cpu_info.bFMA;
 
   const int a = inst.FA;
   const int b = inst.FB;
   const int c = inst.FC;
   const int d = inst.FD;
+
+  // When both factors are known to be single-precision values (at most 24 significant bits and
+  // a single's exponent: loaded with lfs/psq_l or the result of a single-precision instruction),
+  // their product has at most 48 bits and can neither overflow nor underflow a double, so it is
+  // exact in double precision. Then a multiply followed by an add rounds once, the same as a fused
+  // multiply-add, and a CPU without FMA instructions gets FMA's bits without the software FMA call.
+  // Netplay syncs SESSION_USE_FMA from the host, so on a CPU without FMA almost every madd used to
+  // call std::fma, two to four times when the error-free transformation is needed.
+  const bool exact_product = js.op->fprIsSingle[a] && js.op->fprIsSingle[c];
+  const bool software_fma = use_fma && !cpu_info.bFMA && !exact_product;
+  // The host's FMA instructions; otherwise a multiply and an add (or subtract), which equals FMA
+  // when use_fma is set (only reached then with an exact product).
+  const bool host_fma = use_fma && cpu_info.bFMA;
+  // After each std::fma call (the result in XMM0): flush-to-zero as an FMA instruction applies it.
+  const auto flush_software_fma_result = [this] { MULSD(XMM0, MConst(madd_one)); };
 
   const bool subtract = inst.SUBOP5 == 28 || inst.SUBOP5 == 30;  // msub, nmsub
   const bool negate = inst.SUBOP5 == 30 || inst.SUBOP5 == 31;    // nmsub, nmadd
@@ -455,12 +477,13 @@ void Jit64::fmaddXX(UGeckoInstruction inst)
   }
   else
   {
-    // For use_fma == true:
+    // For host_fma:
     //   Statistics suggests b is a lot less likely to be unbound in practice, so
     //   if we have to pick one of a or b to bind, let's make it b.
     Ra = error_free_transformation ? fpr.Bind(a, RCMode::Read) : fpr.Use(a, RCMode::Read);
     Rb =
-        use_fma || error_free_transformation ? fpr.Bind(b, RCMode::Read) : fpr.Use(b, RCMode::Read);
+        host_fma || error_free_transformation ? fpr.Bind(b, RCMode::Read) :
+                                                fpr.Use(b, RCMode::Read);
     Rc = error_free_transformation && !want_rc_rounded && !want_rc_duplicated ?
              fpr.Bind(c, RCMode::Read) :
              fpr.Use(c, RCMode::Read);
@@ -559,6 +582,7 @@ void Jit64::fmaddXX(UGeckoInstruction inst)
       const BitSet32 registers_in_use = registers_to_save(scratch_registers_to_save);
       ABI_PushRegistersAndAdjustStack(registers_in_use, 0);
       ABI_CallFunction(static_cast<double (*)(double, double, double)>(&std::fma));
+      flush_software_fma_result();
       ABI_PopRegistersAndAdjustStack(registers_in_use, 0);
     }
 
@@ -611,7 +635,7 @@ void Jit64::fmaddXX(UGeckoInstruction inst)
     if (want_rc_rounded)
       MOVAPD(R(Rc_rounded), result_xmm);
 
-    if (use_fma)
+    if (host_fma)
     {
       if (subtract)
       {
@@ -679,15 +703,46 @@ void Jit64::fmaddXX(UGeckoInstruction inst)
     if (want_rc_rounded)
     {
       Rc_rounded_duplicated = Rc_rounded;
-      scratch_registers_to_save[Rc_rounded] = true;
+      // XMM registers start at bit 16. Without the offset this marked a GPR instead and the
+      // software FMA calls below could clobber Rc_rounded / Rc_duplicated.
+      scratch_registers_to_save[Rc_rounded + 16] = true;
     }
     else if (want_rc_duplicated)
     {
       Rc_rounded_duplicated = Rc_duplicated;
-      scratch_registers_to_save[want_rc_duplicated] = true;
+      scratch_registers_to_save[Rc_duplicated + 16] = true;
     }
 
     // We've calculated s := a + b, with a = Ra * Rc_rounded_duplicated, b = subtract ? -Rb : Rb
+
+    // Rounding s to single precision only differs from rounding a + b exactly when s is an even
+    // tie at single precision (low 29 bits == 0x10000000). fmadds_eft and ps_madd_eft check for
+    // that first and return s untouched otherwise. Doing the check inline means the error terms
+    // and the call only happen in far code when there's a tie, which is roughly 1 in 40 madds in
+    // Brawl. The far code is the old sequence unchanged and leaves its result in XMM1. The check
+    // clobbers XMM0, RSCRATCH, RSCRATCH2 and flags, same as the routines. The packed version needs
+    // SSE4.1 (PCMPEQQ, PTEST), so without it, or with software FMA, everything stays inline.
+    std::optional<FixupBranch> tie;
+    if (!software_fma && (!packed || cpu_info.bSSE4_1) && m_far_code.Enabled() &&
+        !m_far_code.IsInSpace(GetCodePtr()))
+    {
+      if (packed)
+      {
+        avx_op(&XEmitter::VPSLLQ, &XEmitter::PSLLQ, XMM0, XMM1, 35);
+        PCMPEQQ(XMM0, MConst(madd_tie_bits));
+        PTEST(XMM0, R(XMM0));
+        tie = J_CC(CC_NZ, Jump::Near);
+      }
+      else
+      {
+        MOVQ_xmm(R(RSCRATCH), XMM1);
+        LEA(32, RSCRATCH2, MScaled(RSCRATCH, SCALE_8, static_cast<s32>(0x80000000)));
+        TEST(32, R(RSCRATCH2), R(RSCRATCH2));
+        tie = J_CC(CC_Z, Jump::Near);
+      }
+      SwitchToFarCode();
+      SetJumpTarget(*tie);
+    }
 
     if (packed)
     {
@@ -712,6 +767,7 @@ void Jit64::fmaddXX(UGeckoInstruction inst)
         MOVAPD(XMM1, Ra);
 
         ABI_CallFunction(static_cast<double (*)(double, double, double)>(&std::fma));
+        flush_software_fma_result();
 
         // We will read from the upper lane of Rc_rounded_duplicated later,
         // so we need to make sure that that lane isn't overwritten.
@@ -733,12 +789,17 @@ void Jit64::fmaddXX(UGeckoInstruction inst)
         MOVHLPS(XMM1, Ra.GetSimpleReg());
 
         ABI_CallFunction(static_cast<double (*)(double, double, double)>(&std::fma));
+        flush_software_fma_result();
 
         ABI_PopRegistersAndAdjustStack(registers_in_use_2, 0);
 
+        // The first call's da (ps0) is in XMM3 and the second's (ps1) in XMM0. UNPCKLPD on its
+        // own leaves them as [ps1, ps0], so ps_madd_eft would fix each lane's tie using the other
+        // lane's error terms.
         UNPCKLPD(XMM0, R(XMM3));
+        SHUFPD(XMM0, R(XMM0), 1);
       }
-      else if (use_fma)
+      else if (host_fma)
       {
         VFMSUB231PD(XMM0, Rc_rounded_duplicated, Ra);
       }
@@ -779,10 +840,11 @@ void Jit64::fmaddXX(UGeckoInstruction inst)
         MOVAPD(XMM1, Ra);
 
         ABI_CallFunction(static_cast<double (*)(double, double, double)>(&std::fma));
+        flush_software_fma_result();
 
         ABI_PopRegistersAndAdjustStack(registers_in_use, 0);
       }
-      else if (use_fma)
+      else if (host_fma)
       {
         VFMSUB231SD(XMM0, Rc_rounded_duplicated, Ra);
       }
@@ -800,6 +862,13 @@ void Jit64::fmaddXX(UGeckoInstruction inst)
         SUBSD(XMM2, Rb);
 
       CALL(GetAsmRoutines()->fmadds_eft);
+    }
+
+    if (tie)
+    {
+      FixupBranch join = J(Jump::Near);
+      SwitchToNearCode();
+      SetJumpTarget(join);
     }
   }
 

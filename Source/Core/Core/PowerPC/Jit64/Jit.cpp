@@ -189,13 +189,12 @@ bool Jit64::BackPatch(uintptr_t access_address, SContext* ctx)
     return false;  // this will become a regular crash real soon after this
   }
 
-  auto it = m_back_patch_info.find(codePtr);
-  if (it == m_back_patch_info.end())
+  TrampolineInfo* const info_ptr = m_back_patch_info.Find(codePtr);
+  if (!info_ptr)
   {
     uintptr_t nearest_pc = 0;
     uintptr_t nearest_distance = std::numeric_limits<uintptr_t>::max();
-    for (const auto& [candidate, unused] : m_back_patch_info)
-    {
+    m_back_patch_info.ForEachKey([&](const u8* candidate) {
       const uintptr_t candidate_pc = reinterpret_cast<uintptr_t>(candidate);
       const uintptr_t distance = candidate_pc > ctx->CTX_PC ? candidate_pc - ctx->CTX_PC :
                                                                ctx->CTX_PC - candidate_pc;
@@ -204,16 +203,16 @@ bool Jit64::BackPatch(uintptr_t access_address, SContext* ctx)
         nearest_pc = candidate_pc;
         nearest_distance = distance;
       }
-    }
+    });
     ERROR_LOG_FMT(DYNA_REC,
                   "Jit64 backpatch metadata missing: host_pc={}, access={:#018x}, entries={}, "
                   "nearest_pc={:#018x}, nearest_distance={:#x}, bytes={}",
-                  fmt::ptr(codePtr), access_address, m_back_patch_info.size(), nearest_pc,
+                  fmt::ptr(codePtr), access_address, m_back_patch_info.Size(), nearest_pc,
                   nearest_distance, HexDump(codePtr, 16));
     return false;
   }
 
-  TrampolineInfo& info = it->second;
+  TrampolineInfo& info = *info_ptr;
   if (Rollback::IsDetailedResimProfilingEnabled())
   {
     ERROR_LOG_FMT(DYNA_REC,
@@ -318,9 +317,6 @@ void Jit64::Init()
   jo.accurateSinglePrecision = true;
   js.fastmemLoadStore = nullptr;
   js.compilerPC = 0;
-
-  gpr.SetEmitter(this);
-  fpr.SetEmitter(this);
 
   const size_t routines_size = asm_routines.CODE_SIZE;
   const size_t trampolines_size = jo.memcheck ? TRAMPOLINE_CODE_SIZE_MMU : TRAMPOLINE_CODE_SIZE;
@@ -1417,10 +1413,10 @@ bool Jit64::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
         RCForkGuard gpr_guard = gpr.Fork();
         RCForkGuard fpr_guard = fpr.Fork();
 
-        gpr.Revert();
-        fpr.Revert();
-        gpr.Flush();
-        fpr.Flush();
+        BitSet32 gpr_revertable = gpr.RegistersRevertable();
+        BitSet32 fpr_revertable = fpr.RegistersRevertable();
+        gpr.Flush(~gpr_revertable);
+        fpr.Flush(~fpr_revertable);
 
         MOV(32, PPCSTATE(pc), Imm32(op.address));
         WriteExceptionExit();
@@ -1515,7 +1511,8 @@ BitSet8 Jit64::ComputeStaticGQRs(const PPCAnalyst::CodeBlock& cb) const
 
 BitSet32 Jit64::CallerSavedRegistersInUse(BitSet32 additional_registers) const
 {
-  BitSet32 in_use = gpr.RegistersInUse() | (fpr.RegistersInUse() << 16) | additional_registers;
+  BitSet32 in_use = gpr.HostRegistersInUse().Cast<u32>() |
+                    (fpr.HostRegistersInUse().Cast<u32>() << 16) | additional_registers;
   return in_use & ABI_ALL_CALLER_SAVED;
 }
 
