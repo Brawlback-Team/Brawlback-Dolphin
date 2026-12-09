@@ -454,7 +454,7 @@ void Jit64::dcbz(UGeckoInstruction inst)
   if (emit_fast_path)
   {
     // Perform lookup to see if we can use fast path.
-    MOV(64, R(RSCRATCH2), ImmPtr(m_mmu.GetDBATTable().data()));
+    MOV(64, R(RSCRATCH2), ImmPtr(m_mmu.GetDBATFastAccessTable().data()));
     PUSH(RSCRATCH);
     SHR(32, R(RSCRATCH), Imm8(PowerPC::BAT_INDEX_SHIFT));
     TEST(32, MComplex(RSCRATCH2, RSCRATCH, SCALE_4, 0), Imm32(PowerPC::BAT_PHYSICAL_BIT));

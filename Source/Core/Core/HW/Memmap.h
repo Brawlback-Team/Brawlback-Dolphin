@@ -109,7 +109,9 @@ public:
   void ShutdownFastmemArena();
   void DoState(PointerWrap& p);
 
-  void UpdateDBATMappings(const PowerPC::BatTable& dbat_table);
+  // Page table mappings are removed too, unless the caller knows the change doesn't shadow any.
+  void UpdateDBATMappings(const PowerPC::BatTable& dbat_table,
+                          bool keep_page_table_mappings = false);
   // A further mapping of MEM1 (or MEM2) that nothing else uses, so rollback snapshots can read and
   // restore pages whatever their protection elsewhere. Made on first use; null if it can't be.
   u8* GetRollbackAlias(bool exram);
@@ -117,6 +119,7 @@ public:
   // The JIT dirty bitmap derives a physical page by masking the effective address. This is exact
   // only for the normal mirrored BAT layout and cannot represent page-table mappings.
   bool HasNonCanonicalMappingsForRollback() const;
+  bool IsNonCanonicalForRollback(u32 logical_address, const LogicalMemoryView& entry) const;
   void AddPageTableMapping(u32 logical_address, u32 translated_address, bool writeable);
   void RemovePageTableMappings(const std::set<u32>& mappings);
   void RemoveAllPageTableMappings();
@@ -131,6 +134,19 @@ public:
   // host address corresponding to the specified address and ending where the memory region ends.
   // Otherwise, returns a 0-length span starting at nullptr.
   std::span<u8> GetSpanForAddress(u32 address) const;
+
+  // Backs `size` bytes of physical address space at `begin` with zeroed memory of its own, for
+  // the guest page table (Rollback/GuestPageTable). Only accesses by physical address reach it,
+  // `begin` must be clear of RAM, EXRAM and MMIO, and rollback snapshots never see it. A size of 0
+  // frees it.
+  std::span<u8> SetPrivateRange(u32 begin, u32 size);
+  std::span<u8> GetPrivateRange() const { return {m_private.get(), m_private_size}; }
+  u8* GetPrivatePointer(u32 address, size_t size) const
+  {
+    const u32 offset = address - m_private_begin;
+    return offset < m_private_size && size <= m_private_size - offset ? m_private.get() + offset :
+                                                                        nullptr;
+  }
 
   // If the specified range is within a single valid memory region, returns a pointer to the start
   // of the corresponding range in host memory. Otherwise, returns nullptr.
@@ -210,6 +226,9 @@ private:
   u8* m_fake_vmem = nullptr;
   // GetRollbackAlias's mappings of MEM1 and MEM2.
   std::array<u8*, 2> m_rollback_alias{};
+  u32 m_private_begin = 0;
+  u32 m_private_size = 0;
+  std::unique_ptr<u8[]> m_private;
 
   // m_ram_size is the amount allocated by the emulator, whereas m_ram_size_real
   // is what will be reported in lowmem, and thus used by emulated software.

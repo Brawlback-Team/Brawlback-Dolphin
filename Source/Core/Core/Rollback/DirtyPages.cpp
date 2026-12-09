@@ -24,6 +24,7 @@
 #include "Core/HW/Memmap.h"
 #include "Core/PowerPC/JitInterface.h"
 #include "Core/Rollback/DirtyBitmap.h"
+#include "Core/Rollback/GuestPageTable.h"
 #include "Core/Rollback/Job.h"
 #include "Core/Rollback/UndoLog.h"
 #include "Core/System.h"
@@ -57,7 +58,9 @@ constexpr bool JIT_STORES_TRACKED = false;
 
 struct Tracker
 {
-  std::mutex lock;
+  // Recursive because disarming the guest page table updates the BATs, which can reach
+  // OnMappingsChanged.
+  std::recursive_mutex lock;
   const void* owner = nullptr;
   Core::System* system = nullptr;
   std::vector<Area> areas;
@@ -508,6 +511,8 @@ void CommitDirtyPages(Tracker& t, s64 frame)
 
 void ResetLocked(Tracker& t)
 {
+  if (t.system)
+    GuestPages::Disarm(*t.system);
   auto& bitmap = JITDirtyBitmap::Get();
   bitmap.SetEnabled(false);
   bitmap.SetEmitUpdates(true);
@@ -629,12 +634,17 @@ bool ArmForSystem(Core::System& system, const void* owner, bool force_full_scan,
                            memory.GetFakeVMemSize()});
     }
   }
+  Tracker& t = T();
+  std::lock_guard lock(t.lock);
+  const bool armed_before = t.owner != nullptr;
   if (!Arm(owner, areas, force_full_scan, keep_jit_tracking, audit_untracked_writes))
     return false;
 
-  Tracker& t = T();
-  std::lock_guard lock(t.lock);
   t.system = &system;
+  // From here on guest stores set C bits in a page table instead of the JIT marking them. A full
+  // scan compares every page anyway, so it doesn't need the table.
+  if (!armed_before && !force_full_scan)
+    GuestPages::Arm(system);
   // Existing blocks retain the guarded bitmap update and are safe for the remainder of the block
   // that armed tracking. Newly dispatched blocks are recompiled with the active-session fast path.
   system.GetJitInterface().ClearSafe();
@@ -673,6 +683,10 @@ u64 Snapshot(s64 frame)
   std::lock_guard lock(t.lock);
   if (!t.log)
     return 0;
+  if (t.system && !t.force_full_scan)
+    GuestPages::Collect(*t.system);
+  if (!t.log)
+    return 0;
   t.log->Reserve(RESERVE_PAGES);
   // The pages written since the previous snapshot belong to that snapshot's log, so commit them
   // before the new log opens.
@@ -694,6 +708,12 @@ bool Restore(u64 id, const std::function<void(u32 physical_address, u32 length)>
   std::lock_guard lock(t.lock);
   if (!t.log || !t.log->Has(id))
     return false;
+  if (t.system && !t.force_full_scan)
+  {
+    GuestPages::Collect(*t.system);
+    if (!t.log)
+      return false;
+  }
   // With inline tracking disabled, first settle every write made since the newest snapshot.
   if (t.force_full_scan)
     CommitDirtyPages(t, frame);
@@ -749,6 +769,8 @@ bool Restore(u64 id, const std::function<void(u32 physical_address, u32 length)>
     bitmap.Clear();
   }
   t.log->RewindTo(id);
+  // The state load that follows rewinds the ticks, so the next collection can't be skipped.
+  GuestPages::OnStateLoad();
   return true;
 }
 
@@ -778,6 +800,8 @@ void OnMappingsChanged(Core::System& system)
 
 void StopTracking()
 {
+  // Emulation is shutting down, so leave the machine's registers alone.
+  GuestPages::Forget();
   Tracker& t = T();
   std::lock_guard lock(t.lock);
   ResetLocked(t);

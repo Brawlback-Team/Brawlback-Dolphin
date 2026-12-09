@@ -9,6 +9,7 @@ add_dolphin_test(GameFileTest GameFileTest.cpp)
 add_dolphin_test(NetPlayMappingTest NetPlayMappingTest.cpp)
 add_dolphin_test(ReplayControlsTest ReplayControlsTest.cpp)
 add_dolphin_test(SessionSettingsTest SessionSettingsTest.cpp)
+add_dolphin_test(GuestPageTableTest Rollback/GuestPageTableTest.cpp)
 
 add_dolphin_test(DSPAcceleratorTest DSP/DSPAcceleratorTest.cpp)
 add_dolphin_test(DSPAssemblyTest

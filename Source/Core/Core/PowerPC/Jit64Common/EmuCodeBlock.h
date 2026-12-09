@@ -94,6 +94,9 @@ public:
   }
   void ClearAllDirtyEpochsEmitted() { m_dirty_epoch_emitted = {}; }
 
+  // True while the guest page table tracks this block's stores (Rollback/GuestPageTable.h), so
+  // the bitmap updates below emit nothing.
+  bool SkipDirtyMarks() const;
   // Marks the guest page of reg_addr + offset dirty for rollback (Core/Rollback/DirtyBitmap.h).
   // Every guest RAM store the JIT emits must call this.
   void EmitJITDirtyBitmapUpdate(Gen::X64Reg reg_addr, s32 offset, u32 size,

@@ -18,6 +18,7 @@
 #include "Core/PowerPC/PPCSymbolDB.h"
 #include "Core/PowerPC/PowerPC.h"
 #include "Core/Rollback/GekkoRollback.h"
+#include "Core/Rollback/GuestPageTable.h"
 #include "Core/Rollback/Rollback.h"
 #include "Core/System.h"
 
@@ -213,6 +214,10 @@ std::size_t JitInterface::GetBlockCount() const
 
 bool JitInterface::HandleFault(uintptr_t access_address, SContext* ctx)
 {
+  // A store to a clean page of the guest page table: set its C bit and run the store again.
+  if (Rollback::GuestPages::HandleFault(m_system, access_address))
+    return true;
+
   // Prevent nullptr dereference on a crash with no JIT present
   if (!m_jit)
   {

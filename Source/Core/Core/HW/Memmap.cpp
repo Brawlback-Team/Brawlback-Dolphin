@@ -257,7 +257,8 @@ bool MemoryManager::InitFastmemArena()
   return true;
 }
 
-void MemoryManager::UpdateDBATMappings(const PowerPC::BatTable& dbat_table)
+void MemoryManager::UpdateDBATMappings(const PowerPC::BatTable& dbat_table,
+                                       bool keep_page_table_mappings)
 {
   for (const auto& [logical_address, entry] : m_dbat_mapped_entries)
   {
@@ -265,7 +266,8 @@ void MemoryManager::UpdateDBATMappings(const PowerPC::BatTable& dbat_table)
   }
   m_dbat_mapped_entries.clear();
 
-  RemoveAllPageTableMappings();
+  if (!keep_page_table_mappings)
+    RemoveAllPageTableMappings();
 
   m_logical_page_mappings.fill(nullptr);
 
@@ -362,6 +364,10 @@ void MemoryManager::TryAddLargePageTableMapping(u32 logical_address, u32 transla
   const bool add_readable =
       TryAddLargePageTableMapping(logical_address, translated_address, m_large_readable_pages);
 
+  // A page that was writable before (its C bit was cleared) must not keep the host page writable.
+  if (!writeable)
+    RemoveLargePageTableMapping(logical_address, m_large_writeable_pages);
+
   const bool add_writeable =
       writeable &&
       TryAddLargePageTableMapping(logical_address, translated_address, m_large_writeable_pages);
@@ -434,6 +440,8 @@ void MemoryManager::AddHostPageTableMapping(u32 logical_address, u32 translated_
                         intersection_start, mapped_size, logical_address);
         }
         it->second.writeable = writeable;
+        if (IsNonCanonicalForRollback(logical_address, it->second))
+          Rollback::DirtyPages::OnMappingsChanged(m_system);
       }
     }
     else
@@ -448,12 +456,15 @@ void MemoryManager::AddHostPageTableMapping(u32 logical_address, u32 translated_
                       intersection_start, mapped_size, logical_address);
         continue;
       }
-      m_page_table_mapped_entries.emplace(
-          logical_address,
-          LogicalMemoryView{mapped_pointer, mapped_size, intersection_start, writeable});
+      const auto added = m_page_table_mapped_entries
+                             .emplace(logical_address, LogicalMemoryView{mapped_pointer, mapped_size,
+                                                                         intersection_start,
+                                                                         writeable})
+                             .first;
+      if (IsNonCanonicalForRollback(logical_address, added->second))
+        Rollback::DirtyPages::OnMappingsChanged(m_system);
     }
   }
-  Rollback::DirtyPages::OnMappingsChanged(m_system);
 }
 
 void MemoryManager::RemovePageTableMappings(const std::set<u32>& mappings)
@@ -527,31 +538,30 @@ u8* MemoryManager::GetRollbackAlias(bool exram)
   return alias;
 }
 
+bool MemoryManager::IsNonCanonicalForRollback(u32 logical_address,
+                                              const LogicalMemoryView& entry) const
+{
+  const u64 start = entry.physical_address;
+  const u64 end = start + entry.mapped_size;
+  const bool overlaps_mem1 = start < GetRamSize() && end > 0;
+  const bool overlaps_mem2 =
+      m_exram && start < 0x1000'0000ULL + GetExRamSize() && end > 0x1000'0000ULL;
+  return entry.writeable && (overlaps_mem1 || overlaps_mem2) &&
+         (logical_address & 0x1FFF'FFFFu) != entry.physical_address;
+}
+
 bool MemoryManager::HasNonCanonicalMappingsForRollback() const
 {
-  const auto overlaps_tracked_ram = [this](const LogicalMemoryView& entry) {
-    const u64 start = entry.physical_address;
-    const u64 end = start + entry.mapped_size;
-    const bool overlaps_mem1 = start < GetRamSize() && end > 0;
-    const bool overlaps_mem2 =
-        m_exram && start < 0x1000'0000ULL + GetExRamSize() && end > 0x1000'0000ULL;
-    return entry.writeable && (overlaps_mem1 || overlaps_mem2);
-  };
-
   for (const auto& [logical_address, entry] : m_page_table_mapped_entries)
   {
-    if (overlaps_tracked_ram(entry) && (logical_address & 0x1FFF'FFFFu) != entry.physical_address)
-    {
+    if (IsNonCanonicalForRollback(logical_address, entry))
       return true;
-    }
   }
 
   for (const auto& [logical_address, entry] : m_dbat_mapped_entries)
   {
-    if (overlaps_tracked_ram(entry) && (logical_address & 0x1FFF'FFFFu) != entry.physical_address)
-    {
+    if (IsNonCanonicalForRollback(logical_address, entry))
       return true;
-    }
   }
   return false;
 }
@@ -623,10 +633,23 @@ void MemoryManager::DoState(PointerWrap& p)
   p.DoMarker("Memory EXRAM");
 }
 
+std::span<u8> MemoryManager::SetPrivateRange(u32 begin, u32 size)
+{
+  m_private.reset();
+  m_private_begin = m_private_size = 0;
+  if (size == 0 || begin + u64{size} > 0x1'0000'0000ULL)
+    return {};
+  m_private = std::make_unique<u8[]>(size);
+  m_private_begin = begin;
+  m_private_size = size;
+  return GetPrivateRange();
+}
+
 void MemoryManager::Shutdown()
 {
   Rollback::DirtyPages::StopTracking();
   ShutdownFastmemArena();
+  SetPrivateRange(0, 0);
 
   m_is_initialized = false;
   for (const PhysicalMemoryRegion& region : m_physical_regions)
@@ -703,6 +726,10 @@ void MemoryManager::Clear()
 
 u8* MemoryManager::GetPointerForRangeReadOnly(u32 address, size_t size) const
 {
+  // The guest page table isn't guest RAM, so rollback never tracks it.
+  if (u8* const private_pointer = GetPrivatePointer(address, size))
+    return private_pointer;
+
   std::span<u8> span = GetSpanForAddress(address);
 
   if (span.data() == nullptr)
@@ -727,7 +754,7 @@ u8* MemoryManager::GetPointerForRangeReadOnly(u32 address, size_t size) const
 u8* MemoryManager::GetPointerForRange(u32 address, size_t size) const
 {
   u8* const pointer = GetPointerForRangeReadOnly(address, size);
-  if (pointer)
+  if (pointer && !GetPrivatePointer(address, size))
     Rollback::MarkPhysicalRangeDirty(address, size);
   return pointer;
 }
@@ -803,6 +830,9 @@ std::string MemoryManager::GetString(u32 em_address, size_t size)
 
 std::span<u8> MemoryManager::GetSpanForAddress(u32 address) const
 {
+  if (const u32 offset = address - m_private_begin; offset < m_private_size)
+    return std::span(m_private.get() + offset, m_private_size - offset);
+
   // TODO: Should we be masking off more bits here?  Can all devices access
   // EXRAM?
   address &= 0x3FFFFFFF;

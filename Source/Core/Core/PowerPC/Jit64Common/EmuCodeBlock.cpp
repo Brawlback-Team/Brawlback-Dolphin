@@ -22,6 +22,7 @@
 #include "Core/PowerPC/PowerPC.h"
 #include "Core/Rollback/DirtyBitmap.h"
 #include "Core/Rollback/DirtyPages.h"
+#include "Core/Rollback/GuestPageTable.h"
 #include "Core/System.h"
 
 using namespace Gen;
@@ -129,7 +130,7 @@ FixupBranch EmuCodeBlock::CheckIfSafeAddress(const OpArg& reg_value, X64Reg reg_
     MOV(32, R(RSCRATCH_EXTRA), R(reg_addr));
 
   // Perform lookup to see if we can use fast path.
-  MOV(64, R(RSCRATCH), ImmPtr(m_jit.m_mmu.GetDBATTable().data()));
+  MOV(64, R(RSCRATCH), ImmPtr(m_jit.m_mmu.GetDBATFastAccessTable().data()));
   SHR(32, R(RSCRATCH_EXTRA), Imm8(PowerPC::BAT_INDEX_SHIFT));
   TEST(32, MComplex(RSCRATCH, RSCRATCH_EXTRA, SCALE_4, 0), Imm32(PowerPC::BAT_PHYSICAL_BIT));
 
@@ -144,10 +145,19 @@ FixupBranch EmuCodeBlock::CheckIfSafeAddress(const OpArg& reg_value, X64Reg reg_
   return J_CC(CC_Z, Jump::Near);
 }
 
+bool EmuCodeBlock::SkipDirtyMarks() const
+{
+  // Shared routines keep their marks because they aren't recompiled when tracking stops.
+  return this == static_cast<const EmuCodeBlock*>(&m_jit) &&
+         Rollback::GuestPages::SkipJitMarks(m_jit.m_ppc_state.feature_flags);
+}
+
 void EmuCodeBlock::EmitJITDirtyBitmapUpdate(X64Reg reg_addr, s32 offset, u32 size,
                                             BitSet32 registers_to_preserve)
 {
   ASSERT(size != 0);
+  if (SkipDirtyMarks())
+    return;
   auto& bitmap = Rollback::JITDirtyBitmap::Get();
   // Full-scan benchmark mode makes snapshot boundaries find changes without JIT instrumentation.
   if (!bitmap.ShouldEmitUpdates())
@@ -352,6 +362,8 @@ void EmuCodeBlock::EmitJITDirtyBitmapSpan(X64Reg reg_addr, s32 span_lo, s32 span
                                           BitSet32 registers_to_preserve)
 {
   ASSERT(span_hi >= span_lo && (span_hi - span_lo) < static_cast<s32>(Rollback::DIRTY_PAGE_SIZE));
+  if (SkipDirtyMarks())
+    return;
   auto& bitmap = Rollback::JITDirtyBitmap::Get();
   if (!bitmap.ShouldEmitUpdates())
     return;
@@ -403,6 +415,8 @@ void EmuCodeBlock::EmitJITDirtyBitmapSpan(X64Reg reg_addr, s32 span_lo, s32 span
 void EmuCodeBlock::EmitJITDirtyBitmapUpdate(u32 address, u32 size, X64Reg value_reg)
 {
   ASSERT(size != 0);
+  if (SkipDirtyMarks())
+    return;
   auto& bitmap = Rollback::JITDirtyBitmap::Get();
   if (!bitmap.ShouldEmitUpdates())
     return;

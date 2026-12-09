@@ -56,6 +56,7 @@
 #include "Core/PowerPC/PowerPC.h"
 #include "Core/Rollback/DirtyBitmap.h"
 #include "Core/Rollback/DirtyPages.h"
+#include "Core/Rollback/GuestPageTable.h"
 #include "Core/Rollback/Rollback.h"
 #include "Core/System.h"
 
@@ -109,7 +110,17 @@ void MMU::DoState(PointerWrap& p, bool sr_changed)
   // than we had when the savestate was created, which could be a problem for TAS determinism.
   if (p.IsReadMode())
   {
-    if (!m_system.GetJitInterface().WantsPageTableMappings())
+    if (Rollback::GuestPages::Active())
+    {
+      // The rollback's own page table is in place. Its C bits record what was written since the
+      // last collection rather than machine state, and our copy of it is current, so the
+      // snapshot's copy is skipped. Mapping its stale C bits would leave pages that were cleared
+      // since then writable, and their writes unrecorded.
+      p.Do(m_temp_page_table);
+      for (auto& entry : m_ppc_state.tlb[PowerPC::DATA_TLB_INDEX])
+        entry.Invalidate();
+    }
+    else if (!m_system.GetJitInterface().WantsPageTableMappings())
     {
       // Clear page table mappings if we have any.
       p.Do(m_page_table);
@@ -330,6 +341,14 @@ T MMU::ReadFromHardware(u32 em_address)
     T value;
     std::memcpy(&value, &m_memory.GetFakeVMEM()[em_address & m_memory.GetFakeVMemMask()],
                 sizeof(T));
+    return bswap(value);
+  }
+
+  // The page table walk reads the guest page table here.
+  if (const u8* const p = m_memory.GetPrivatePointer(em_address, sizeof(T)))
+  {
+    T value;
+    std::memcpy(&value, p, sizeof(T));
     return bswap(value);
   }
 
@@ -911,10 +930,10 @@ bool MMU::IsOptimizableRAMAddress(const u32 address, const u32 access_size) cons
     return false;
 
   // We store whether an access can be optimized to an unchecked access
-  // in dbat_table.
+  // in the fast access table.
   const u32 last_byte_address = address + (access_size >> 3) - 1;
-  const u32 bat_result_1 = m_dbat_table[address >> BAT_INDEX_SHIFT];
-  const u32 bat_result_2 = m_dbat_table[last_byte_address >> BAT_INDEX_SHIFT];
+  const u32 bat_result_1 = m_dbat_fast_access_table[address >> BAT_INDEX_SHIFT];
+  const u32 bat_result_2 = m_dbat_fast_access_table[last_byte_address >> BAT_INDEX_SHIFT];
   return (bat_result_1 & bat_result_2 & BAT_PHYSICAL_BIT) != 0;
 }
 
@@ -1420,6 +1439,60 @@ void MMU::InvalidateTLBEntry(u32 address)
     PageTableUpdated();
   else
     m_ppc_state.pagetable_update_pending = true;
+}
+
+bool MMU::SetChangedBitAtFault(uintptr_t host_address)
+{
+  u8* const logical_base = m_memory.GetLogicalBase();
+  if (!logical_base)
+    return false;
+  const uintptr_t base = reinterpret_cast<uintptr_t>(logical_base);
+  if (host_address < base || host_address - base >= 0x1'0000'0000ULL)
+    return false;
+  const u32 address = static_cast<u32>(host_address - base);
+  const u32 page = address & ~static_cast<u32>(HW_PAGE_MASK);
+  const auto it = m_page_mappings.find(page);
+  if (it == m_page_mappings.end() || !it->second.host_mapping)
+    return false;
+  bool wi = false;
+  if (!TranslatePageAddress<XCheckTLBFlag::Write>(EffectiveAddress{address}, &wi).Success())
+    return false;
+
+  // A host page larger than a guest page only becomes writable once every guest page in it is.
+  constexpr u32 guest_page_size = static_cast<u32>(HW_PAGE_SIZE);
+  const u32 host_page_size = std::max(m_memory.GetHostPageSize(), guest_page_size);
+  const u32 first = address & ~(host_page_size - 1);
+  for (u32 other = first; other - first < host_page_size; other += guest_page_size)
+  {
+    if (other == page)
+      continue;
+    const auto sibling = m_page_mappings.find(other);
+    if (sibling != m_page_mappings.end() && sibling->second.host_mapping)
+      TranslatePageAddress<XCheckTLBFlag::Write>(EffectiveAddress{other}, &wi);
+  }
+  return true;
+}
+
+bool MMU::ClearChangedBit(u32 logical_address, u32 table_offset)
+{
+  if (table_offset % 8 != 0 || table_offset + 8 > m_page_table.size())
+    return false;
+  const auto it = m_page_mappings.find(logical_address & ~static_cast<u32>(HW_PAGE_MASK));
+  if (it == m_page_mappings.end())
+    return false;
+  const UPTE_Lo pte1(Common::swap32(m_page_table.data() + table_offset));
+  const u32 priority = (table_offset % 64 / 8) | (pte1.H << 3);
+  u8* const second = m_page_table.data() + table_offset + 4;
+  UPTE_Hi pte2(Common::swap32(second));
+  if (it->second.RPN != pte2.RPN || it->second.priority != priority)
+    return false;
+  pte2.C = 0;
+  const u32 swapped = Common::swap32(pte2.Hex);
+  std::memcpy(second, &swapped, sizeof(swapped));
+  // Mirror of what TranslatePageAddress does when it sets C.
+  if (it->second.host_mapping && pte2.R)
+    m_memory.AddPageTableMapping(it->first, pte2.RPN << 12, false);
+  return true;
 }
 
 void MMU::ClearPageTable()
@@ -1938,6 +2011,13 @@ void MMU::UpdateBATs(BatTable& bat_table, u32 base_spr)
   // TODO: Check how hardware reacts to invalid BATs (bad mask etc).
   for (int i = 0; i < 4; ++i)
   {
+    // The rollback's guest page table maps the pages of a hidden BAT instead.
+    if (&bat_table == &m_dbat_table &&
+        Rollback::GuestPages::HidesDataBat(base_spr == SPR_DBAT4U ? 4 + i : i))
+    {
+      continue;
+    }
+
     const u32 spr = base_spr + i * 2;
     const UReg_BAT_Up batu{m_ppc_state.spr[spr]};
     const UReg_BAT_Lo batl{m_ppc_state.spr[spr + 1]};
@@ -2041,25 +2121,72 @@ void MMU::UpdateFakeMMUBat(BatTable& bat_table, u32 start_addr)
 
 void MMU::DBATUpdated()
 {
-  m_dbat_table = {};
-  UpdateBATs(m_dbat_table, SPR_DBAT0U);
-  bool extended_bats = m_system.IsWii() && HID4(m_ppc_state).SBE;
-  if (extended_bats)
-    UpdateBATs(m_dbat_table, SPR_DBAT4U);
-  if (m_memory.GetFakeVMEM())
+  Rollback::GuestPages::OnDBATsChanged(m_system);
+
+  // While the rollback's guest page table is in place, the game changing a BAT the table hides
+  // (or a state loaded from before such a change) leaves the translation as it was, and changes
+  // outside the table's segments (8 and 9) shadow none of its pages. Mapping every page table
+  // entry again would take a large part of a second.
+  const bool guest_pages = Rollback::GuestPages::Active() && !m_power_pc.GetMemChecks().HasAny();
+  if (guest_pages)
   {
-    // In Fake-MMU mode, insert some extra entries into the BAT tables.
-    UpdateFakeMMUBat(m_dbat_table, 0x40000000);
-    UpdateFakeMMUBat(m_dbat_table, 0x70000000);
+    m_previous_dbat_table = m_dbat_table;
+    m_previous_dbat_fast_access_table = m_dbat_fast_access_table;
+  }
+
+  const bool extended_bats = m_system.IsWii() && HID4(m_ppc_state).SBE;
+  const auto fill = [&](BatTable& table) {
+    table = {};
+    UpdateBATs(table, SPR_DBAT0U);
+    if (extended_bats)
+      UpdateBATs(table, SPR_DBAT4U);
+    if (m_memory.GetFakeVMEM())
+    {
+      // In Fake-MMU mode, insert some extra entries into the BAT tables.
+      UpdateFakeMMUBat(table, 0x40000000);
+      UpdateFakeMMUBat(table, 0x70000000);
+    }
+  };
+  fill(m_dbat_table);
+
+  // The JIT's direct accesses still cover the RAM of hidden BATs, since the page table maps every
+  // page of it. Without this, loads and stores whose address is only known at run time would all
+  // take the slow path there.
+  bool hides_bats = false;
+  for (size_t n = 0; n < 8; ++n)
+    hides_bats = hides_bats || Rollback::GuestPages::HidesDataBat(n);
+  if (hides_bats)
+    fill(m_dbat_fast_access_table);
+  else
+    m_dbat_fast_access_table = m_dbat_table;
+
+  bool keep_page_table_mappings = false;
+  if (guest_pages)
+  {
+    if (m_dbat_table == m_previous_dbat_table &&
+        m_dbat_fast_access_table == m_previous_dbat_fast_access_table)
+    {
+      return;
+    }
+    constexpr u32 entries_per_segment = 1u << (28 - PowerPC::BAT_INDEX_SHIFT);
+    keep_page_table_mappings = true;
+    for (u32 i = 8 * entries_per_segment; i < 10 * entries_per_segment; ++i)
+    {
+      if (m_dbat_table[i] != m_previous_dbat_table[i])
+      {
+        keep_page_table_mappings = false;
+        break;
+      }
+    }
   }
 
 #ifndef _ARCH_32
-  m_memory.UpdateDBATMappings(m_dbat_table);
+  m_memory.UpdateDBATMappings(m_dbat_table, keep_page_table_mappings);
 
   // Calling UpdateDBATMappings removes all fastmem page table mappings, so we have to recreate
   // them. We need to go through them anyway because there may have been a change in which DBATs
   // or memchecks are shadowing which page table mappings.
-  if (!m_page_table.empty())
+  if (!keep_page_table_mappings && !m_page_table.empty())
     ReloadPageTable();
 #endif
 

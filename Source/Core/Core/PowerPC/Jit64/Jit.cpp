@@ -988,7 +988,7 @@ void Jit64::ComputeDirtyMarkPlans(u32 num_instructions)
 
   auto& bitmap = Rollback::JITDirtyBitmap::Get();
   if (!jo.fastmem || jo.memcheck || !bitmap.ShouldEmitUpdates() || !bitmap.IsEnabled() ||
-      m_system.GetMemory().GetFakeVMEM() != nullptr)
+      m_system.GetMemory().GetFakeVMEM() != nullptr || SkipDirtyMarks())
   {
     return;
   }

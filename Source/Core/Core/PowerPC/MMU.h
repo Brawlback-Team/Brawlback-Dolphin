@@ -254,6 +254,12 @@ public:
   static void PageTableUpdatedFromJit(MMU* mmu);
   void DBATUpdated();
   void IBATUpdated();
+  // Used by Rollback/GuestPageTable. Sets C for a store that faulted on a read-only page mapping
+  // and makes the mapping writable.
+  bool SetChangedBitAtFault(uintptr_t host_address);
+  // Clears C in the MMU's copy of the table and makes the mapping read-only without remapping.
+  // Returns false if the caller should fall back to PageTableUpdated.
+  bool ClearChangedBit(u32 logical_address, u32 table_offset);
 
   // Result changes based on the BAT registers and MSR.DR.  Returns whether
   // it's safe to optimize a read or write to this address to an unguarded
@@ -268,6 +274,10 @@ public:
 
   BatTable& GetIBATTable() { return m_ibat_table; }
   BatTable& GetDBATTable() { return m_dbat_table; }
+  // Where the JIT may access memory directly, through BAT_PHYSICAL_BIT. It differs from the DBAT
+  // table only while the rollback's guest page table hides data BATs: their RAM is mapped through
+  // the page table then, and a store to a clean page faults and is let through.
+  const BatTable& GetDBATFastAccessTable() const { return m_dbat_fast_access_table; }
 
 private:
   enum class TranslateAddressResultEnum : u8
@@ -371,6 +381,9 @@ private:
 
   BatTable m_ibat_table;
   BatTable m_dbat_table;
+  BatTable m_dbat_fast_access_table;
+  BatTable m_previous_dbat_table;
+  BatTable m_previous_dbat_fast_access_table;
 };
 
 void ClearDCacheLineFromJit(MMU& mmu, u32 address);
