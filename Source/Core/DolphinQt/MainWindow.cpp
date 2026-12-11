@@ -54,6 +54,7 @@
 #include "Core/AchievementManager.h"
 #include "Core/Boot/Boot.h"
 #include "Core/BootManager.h"
+#include "Core/BrawlLaunchers.h"
 #include "Core/CommonTitles.h"
 #include "Core/Config/AchievementSettings.h"
 #include "Core/Config/GraphicsSettings.h"
@@ -2547,8 +2548,8 @@ void MainWindow::StartManagedNetPlay()
       }
       else if (*game == "brawl")
       {
-        launch_path =
-            File::GetUserPath(D_USER_IDX) + "Launcher" DIR_SEP "vBrawl Netplay Launcher.dol";
+        launch_path = File::GetUserPath(D_USER_IDX) + "Launcher" DIR_SEP +
+                      BrawlLaunchers::NETPLAY_FILE_NAME;
       }
       if (!File::Exists(launch_path))
       {
@@ -3041,10 +3042,11 @@ void MainWindow::StartManagedNetPlay()
     }
     SetManagedDefaultIso(m_managed_session->brawl_iso_path);
     Config::SetCurrent(Config::MAIN_NETPLAY_REPLAY_GAME, "Brawl");
-    game_path = File::GetUserPath(D_USER_IDX) + "Launcher" DIR_SEP "vBrawl Netplay Launcher.dol";
+    game_path =
+        File::GetUserPath(D_USER_IDX) + "Launcher" DIR_SEP + BrawlLaunchers::NETPLAY_FILE_NAME;
     if (m_managed_session->sd_card_path.empty() || !File::Exists(m_managed_session->sd_card_path))
     {
-      FailManagedSession("The bundled vBrawl SD card is missing");
+      FailManagedSession("The bundled Brawl SD card is missing");
       m_managed_session.reset();
       return;
     }
@@ -3072,7 +3074,8 @@ void MainWindow::StartManagedNetPlay()
         config_driven ?
             tr("The selected game could not be opened.") :
         m_managed_session->game == "brawl" ?
-            tr("vBrawl Netplay Launcher.dol was not found in this Dolphin user folder.") :
+            tr("%1 was not found in this Dolphin user folder.")
+                .arg(QString::fromUtf8(BrawlLaunchers::NETPLAY_FILE_NAME)) :
             tr("Project+ Netplay Launcher.dol was not found in this Dolphin user folder.");
     FailManagedSession(detail.toStdString());
     m_managed_session.reset();
