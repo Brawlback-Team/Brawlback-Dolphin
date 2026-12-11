@@ -77,6 +77,11 @@ jobs:
         test ! -e build/package/Dolphin/User/Config/Dolphin.ini
         test ! -e build/package/Dolphin/User/Config/GCPadNew.ini
         (cd build/package && cmake -E tar cf "../uploads/$archive" --format=zip Dolphin)
+    # This has to stay after the ZIP is packaged. On Windows tests.exe gets built into
+    # Binary/x64 next to Dolphin.exe, so building it any earlier would ship it in the ZIP.
+    # It still runs before the upload, so a failing test means no artifact.
+    - name: Run Unit Tests
+      run: cmake --build build --config Release --target unittests --parallel 4
     - name: Upload Dolphin ZIP
       uses: actions/upload-artifact@v4
       with:
@@ -274,6 +279,10 @@ jobs:
           -DCMAKE_INSTALL_PREFIX=/usr -Ddatadir:PATH=share/brawlback-dolphin \
           -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DENABLE_NOGUI=OFF
         cmake --build build --parallel 4
+
+    # Builds the gtest binary into build/Binaries/Tests and runs it through ctest.
+    - name: Run Unit Tests
+      run: cmake --build build --target unittests --parallel 4
 
     - name: Install Dolphin
       run: DESTDIR="$GITHUB_WORKSPACE/build/AppDir" cmake --install build
