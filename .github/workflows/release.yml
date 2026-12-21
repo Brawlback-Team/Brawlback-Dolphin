@@ -2,6 +2,15 @@ name: Publish Brawlback Dolphin Stable
 
 on:
   workflow_dispatch:
+    inputs:
+      contract:
+        description: Launch ticket schema_version this build accepts
+        required: true
+        default: "1"
+      min_client:
+        description: Oldest client version that can run this build (empty for any)
+        required: false
+        default: ""
 
 permissions:
   actions: read
@@ -22,6 +31,11 @@ jobs:
       BUILD_SHA: ${{ github.sha }}
 
     steps:
+      - name: Check out the release scripts
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/workflows/scripts
+
       - name: Find successful platform builds
         id: build
         shell: bash
@@ -63,6 +77,32 @@ jobs:
           test -s packages/Brawlback-Dolphin-Windows-x86_64/Brawlback-Dolphin-Windows-x86_64.zip
           test -s packages/Brawlback-Dolphin-macOS-x86_64/Brawlback-Dolphin-macOS-x86_64.zip
           test -s packages/Brawlback-Dolphin-Linux-x86_64/Brawlback-Dolphin-Linux-x86_64.zip
+
+      # Clients download a pinned tag the server names, so this one is never moved or replaced.
+      - name: Publish pinned release
+        id: pinned
+        env:
+          CONTRACT: ${{ inputs.contract }}
+          MIN_CLIENT: ${{ inputs.min_client }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          packages=(packages/*/Brawlback-Dolphin-*.zip)
+          tag="v$(date -u +%Y.%m.%d)-${BUILD_SHA:0:7}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          python3 .github/workflows/scripts/dolphin-manifest.py packages "$tag" "$BUILD_SHA" \
+            "$CONTRACT" "$MIN_CLIENT" "${packages[@]}"
+          cat packages/dolphin.json
+          if gh release view "$tag" --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo "$tag is already published, so it's left as it is."
+          else
+            printf 'Promoted from commit `%s`. Copy `dolphin.json` to the server to make clients use it.\n' \
+              "$BUILD_SHA" > pinned-notes.md
+            gh release create "$tag" --repo "$GH_REPO" "${packages[@]}" \
+              packages/SHA256SUMS packages/dolphin.json \
+              --target "$BUILD_SHA" --title "Brawlback Dolphin $tag" \
+              --notes-file pinned-notes.md --latest=false
+          fi
 
       - name: Publish stable release
         shell: bash
