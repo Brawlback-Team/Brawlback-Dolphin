@@ -705,6 +705,9 @@ endif()
 
 if(ENABLE_SDL)
   dolphin_find_optional_system_library(SDL3 Externals/SDL 3.2.0)
+  # ControllerInterface only turns on the SDL backend when this is defined. Without it SDL still
+  # gets built and linked but never runs, and on macOS that means no gamepads show up at all.
+  add_definitions(-DHAVE_SDL3)
 endif()
 
 dolphin_find_optional_system_library(SFML Externals/SFML 3.0 COMPONENTS Network System)
