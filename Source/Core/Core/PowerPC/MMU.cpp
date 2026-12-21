@@ -44,6 +44,7 @@
 #include "Common/ChunkFile.h"
 #include "Common/CommonTypes.h"
 #include "Common/Logging/Log.h"
+#include "Common/Logging/RateLimit.h"
 
 #include "Core/Core.h"
 #include "Core/HW/CPU.h"
@@ -1254,6 +1255,23 @@ void MMU::GenerateDSIException(u32 effective_address, bool write)
   // DSI exceptions are only supported in MMU mode.
   if (!m_system.IsMMUMode())
   {
+    // A game that has crashed can touch every address in turn, and with panic dialogs off each
+    // one would be a line in the log, until Dolphin is closed.
+    static Common::Log::RateLimit s_invalid_accesses;
+    const auto skipped = s_invalid_accesses.Next();
+    if (!skipped)
+    {
+      if (m_system.IsPauseOnPanicMode())
+      {
+        m_system.GetCPU().Break();
+        m_ppc_state.Exceptions |= EXCEPTION_DSI | EXCEPTION_FAKE_MEMCHECK_HIT;
+      }
+      return;
+    }
+    if (*skipped != 0)
+    {
+      WARN_LOG_FMT(MEMMAP, "{} more invalid memory accesses since the last one logged", *skipped);
+    }
     if (write)
     {
       PanicAlertFmtT(

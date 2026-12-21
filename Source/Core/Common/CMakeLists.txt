@@ -28,6 +28,8 @@ add_library(common
   CommonFuncs.h
   CommonPaths.h
   CommonTypes.h
+  CrashHandler.cpp
+  CrashHandler.h
   Config/Config.cpp
   Config/Config.h
   Config/ConfigInfo.cpp
@@ -105,6 +107,7 @@ add_library(common
   Logging/Log.h
   Logging/LogManager.cpp
   Logging/LogManager.h
+  Logging/RateLimit.h
   MathUtil.h
   Matrix.cpp
   Matrix.h
@@ -170,6 +173,12 @@ add_library(common
 
 add_dependencies(common dolphin_scmrev)
 
+if(NOT MSVC)
+  # Dolphin builds without exceptions, but the terminate handler rethrows the one nothing caught to
+  # say what it was.
+  set_source_files_properties(CrashHandler.cpp PROPERTIES COMPILE_OPTIONS -fexceptions)
+endif()
+
 if(NOT MSVC AND _M_ARM_64)
   set_source_files_properties(
     Crypto/AES.cpp
@@ -210,6 +219,7 @@ if (APPLE)
 elseif(WIN32)
   target_link_libraries(common
   PRIVATE
+    dbghelp.lib
     kernel32.lib
     shlwapi.lib
     winmm.lib

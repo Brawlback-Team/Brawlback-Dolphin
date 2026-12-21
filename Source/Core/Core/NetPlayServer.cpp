@@ -27,6 +27,7 @@
 #include "Common/ENet.h"
 #include "Common/FileUtil.h"
 #include "Common/Logging/Log.h"
+#include "Common/Logging/RateLimit.h"
 #include "Common/MsgHandler.h"
 #include "Common/SFMLHelper.h"
 #include "Common/StringUtil.h"
@@ -262,6 +263,7 @@ void NetPlayServer::SetupIndex()
 void NetPlayServer::ThreadFunc()
 {
   INFO_LOG_FMT(NETPLAY, "NetPlayServer starting.");
+  Common::Log::ErrorStreak enet_errors;
 
   while (m_do_loop)
   {
@@ -318,6 +320,11 @@ void NetPlayServer::ThreadFunc()
       DEBUG_LOG_FMT(NETPLAY, "Processing async queue event done.");
       m_async_queue.Pop();
     }
+    if (net >= 0)
+    {
+      if (const u64 errors = enet_errors.Succeeded())
+        NOTICE_LOG_FMT(NETPLAY, "enet_host_service is working again after {} errors", errors);
+    }
     if (net > 0)
     {
       switch (netEvent.type)
@@ -348,8 +355,9 @@ void NetPlayServer::ThreadFunc()
 
           if (error != ConnectionError::NoError)
           {
-            INFO_LOG_FMT(NETPLAY, "Error {} initializing peer on port {}",
-                         static_cast<u8>(error), netEvent.peer->address.port);
+            WARN_LOG_FMT(NETPLAY, "Error {} initializing peer on port {} (game running: {})",
+                         static_cast<u8>(error), netEvent.peer->address.port,
+                         m_is_running ? "yes" : "no");
 
             sf::Packet spac;
             spac << error;
@@ -366,7 +374,9 @@ void NetPlayServer::ThreadFunc()
           Client& client = it->second;
           if (OnData(rpac, client) != 0)
           {
-            INFO_LOG_FMT(NETPLAY, "Invalid packet from client {}, disconnecting.", client.pid);
+            WARN_LOG_FMT(NETPLAY,
+                         "Invalid packet from client {}, disconnecting (game running: {}).",
+                         client.pid, m_is_running ? "yes" : "no");
 
             // if a bad packet is received, disconnect the client
             std::lock_guard lkg(m_crit.game);
@@ -397,7 +407,8 @@ void NetPlayServer::ThreadFunc()
         if (it != m_players.end())
         {
           Client& client = it->second;
-          INFO_LOG_FMT(NETPLAY, "Disconnecting client {}.", client.pid);
+          NOTICE_LOG_FMT(NETPLAY, "Disconnecting client {} (game running: {}).", client.pid,
+                         m_is_running ? "yes" : "no");
           OnDisconnect(client);
 
           ClearPeerPlayerId(netEvent.peer);
@@ -424,7 +435,9 @@ void NetPlayServer::ThreadFunc()
     }
     else
     {
-      ERROR_LOG_FMT(NETPLAY, "enet_host_service error: {}", net);
+      // An error that sticks comes back on every pass, so only its start and end are logged.
+      if (enet_errors.Failed())
+        ERROR_LOG_FMT(NETPLAY, "enet_host_service error: {}", net);
     }
   }
 
@@ -2005,7 +2018,7 @@ void NetPlayServer::AbortGameStart()
 {
   if (m_start_pending)
   {
-    INFO_LOG_FMT(NETPLAY, "Aborting game start.");
+    NOTICE_LOG_FMT(NETPLAY, "Aborting game start.");
     m_dialog->OnGameStartAborted();
     ChunkedDataAbort();
     m_start_pending = false;
@@ -2874,7 +2887,7 @@ void NetPlayServer::ChunkedDataThreadFunc()
           return;
         if (m_abort_chunked_data)
         {
-          INFO_LOG_FMT(NETPLAY, "Informing players of data chunk {} abort.", id);
+          NOTICE_LOG_FMT(NETPLAY, "Informing players of data chunk {} abort.", id);
 
           sf::Packet pac;
           pac << MessageID::ChunkedDataAbort;

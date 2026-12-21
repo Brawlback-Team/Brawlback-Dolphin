@@ -44,11 +44,12 @@
 #include "Common/FileUtil.h"
 #include "Common/IOFile.h"
 #include "Common/Logging/Log.h"
+#include "Common/Logging/RateLimit.h"
 #include "Common/Thread.h"
 #include "Common/Timer.h"
+#include "Core/Config/GraphicsSettings.h"
 #include "Core/Config/MainSettings.h"
 #include "Core/Config/NetplaySettings.h"
-#include "Core/Config/GraphicsSettings.h"
 #include "Core/ConfigManager.h"
 #include "Core/Core.h"
 #include "Core/CoreTiming.h"
@@ -75,8 +76,8 @@
 #include "Core/System.h"
 #include "InputCommon/ControllerInterface/ControllerInterface.h"
 #include "InputCommon/GCAdapter.h"
-#include "VideoCommon/OnScreenDisplay.h"
 #include "VideoCommon/Fifo.h"
+#include "VideoCommon/OnScreenDisplay.h"
 #include "VideoCommon/VideoState.h"
 
 namespace Rollback
@@ -359,6 +360,23 @@ bool ParsePeerEndpoint(std::string_view endpoint, ENetAddress* address)
   return enet_address_set_host(address, host.c_str()) == 0;
 }
 
+// GekkoNet's own messages, which would otherwise go to a stderr nobody reads.
+static void LogFromGekkoNet(GekkoLogLevel level, const char* message)
+{
+  switch (level)
+  {
+  case GekkoLogError:
+    ERROR_LOG_FMT(CORE, "GekkoNet: {}", message);
+    break;
+  case GekkoLogWarning:
+    WARN_LOG_FMT(CORE, "GekkoNet: {}", message);
+    break;
+  default:
+    INFO_LOG_FMT(CORE, "GekkoNet: {}", message);
+    break;
+  }
+}
+
 void SharedAdapterSend(GekkoNetAddress* address, const char* data, int length)
 {
   if (!address || address->size != sizeof(ENetAddress) || length < 0)
@@ -366,8 +384,16 @@ void SharedAdapterSend(GekkoNetAddress* address, const char* data, int length)
 
   ENetAddress endpoint{};
   std::memcpy(&endpoint, address->data, sizeof(endpoint));
+  static Common::Log::RateLimit s_send_failures;
   if (!Common::ENet::SendRollbackDatagram(endpoint, data, static_cast<size_t>(length)))
-    WARN_LOG_FMT(CORE, "GekkoNet: failed to send shared-socket datagram");
+  {
+    // A broken socket fails every send, several a frame.
+    if (const auto skipped = s_send_failures.Next())
+    {
+      WARN_LOG_FMT(CORE, "GekkoNet: failed to send shared-socket datagram{}",
+                   Common::Log::Skipped(*skipped));
+    }
+  }
 }
 
 GekkoNetResult** SharedAdapterReceive(int* length)
@@ -787,6 +813,23 @@ struct GekkoManager
   u64 perf_real_gaps_over_25_ms = 0;
   u64 perf_real_gaps_over_33_ms = 0;
   u64 perf_real_gaps_over_50_ms = 0;
+  // What normal logging keeps of the numbers above: one line a minute, and one when the session
+  // ends. The full lines every 300 frames are INFO.
+  struct PerformanceSummary
+  {
+    std::chrono::steady_clock::time_point start{};
+    u64 frames = 0;
+    double worst_gap_ms = 0.0;
+    u64 gaps_over_33_ms = 0;
+    u64 gaps_over_50_ms = 0;
+    u64 rollbacks = 0;
+    u64 rollback_depth_total = 0;
+    u64 rollback_depth_max = 0;
+    u64 replay_spikes = 0;
+    double worst_replay_spike_ms = 0.0;
+    double frames_ahead_total = 0.0;
+    u64 frames_ahead_samples = 0;
+  } perf_summary;
 };
 
 #pragma pack(push, 1)
@@ -851,38 +894,7 @@ void LogStartFrameStateDigest(Core::System& system, int frame)
                    ppc.pc, ppc.npc);
   }
 
-  if (frame >= 278 && frame <= 281)
-  {
-    static constexpr std::array<std::string_view, State::ROLLBACK_HW_SECTION_COUNT> names{
-        "Memory",
-        "MemoryInterface",
-        "VideoInterface",
-        "SerialInterface",
-        "ProcessorInterface",
-        "DSP",
-        "DVDInterface",
-        "GPFifo",
-        "ExpansionInterface",
-        "AudioInterface",
-        "HSP",
-        "WiiIPC",
-        "IOSHLE",
-        "WIIHW"};
-    std::string hashes;
-    std::size_t start = layout.section_ends[2];
-    for (std::size_t i = 0; i < names.size(); ++i)
-    {
-      const std::size_t end = std::min(layout.hw_section_ends[i], state.size());
-      if (end < start)
-        break;
-      hashes += fmt::format("{}{}={:016x}[{}..{}]", hashes.empty() ? "" : ",", names[i],
-                            XXH3_64bits(state.data() + start, end - start), start, end);
-      start = end;
-    }
-    NOTICE_LOG_FMT(CORE, "Rollback HW state trace: frame {} {}", frame, hashes);
-  }
-
-  if ((frame >= 0 && frame <= 10) || (frame >= 278 && frame <= 281))
+  if (frame >= 0 && frame <= 10)
   {
     static constexpr std::array<std::string_view, State::ROLLBACK_PPC_SECTION_COUNT> names{
         "GPR", "PC",        "CR",      "Scalar", "FPR",    "SR",  "SPR",
@@ -2619,6 +2631,7 @@ static bool StartGekkoSessionImpl(const std::string& game_name, u32 session_id, 
       ++logical_frame;
     }
   }
+  gekko_set_log_callback(LogFromGekkoNet);
   if (!gekko_create(&g_manager.session,
                     options.native_stress ? GekkoStressSession : GekkoGameSession))
   {
@@ -2803,6 +2816,7 @@ static bool StartGekkoSessionImpl(const std::string& game_name, u32 session_id, 
   g_manager.perf_restore_checks = 0;
   g_manager.perf_restore_mismatches = 0;
   g_manager.perf_window_start = {};
+  g_manager.perf_summary = {};
   g_manager.perf_dirty_pages_start = DirtyPages::GetCounters();
   g_manager.perf_real_frames = 0;
   g_manager.perf_replay_frames = 0;
@@ -3101,6 +3115,50 @@ bool StartNetplayReplaySession(bool disable_project_plus_music)
   return StartGekkoSessionImpl("Netplay Replay", 0, players, 1, {}, 0, 10, options, true);
 }
 
+static void AddWindowToPerformanceSummary()
+{
+  auto& summary = g_manager.perf_summary;
+  if (g_manager.perf_real_frames == 0)
+    return;
+  if (summary.frames == 0)
+    summary.start = g_manager.perf_window_start;
+  summary.frames += g_manager.perf_real_frames;
+  summary.worst_gap_ms = std::max(summary.worst_gap_ms, g_manager.perf_real_interval_max_ms);
+  summary.gaps_over_33_ms += g_manager.perf_real_gaps_over_33_ms;
+  summary.gaps_over_50_ms += g_manager.perf_real_gaps_over_50_ms;
+  summary.rollbacks += g_manager.perf_rollback_burst_count;
+  summary.rollback_depth_total += g_manager.perf_rollback_depth_total;
+  summary.rollback_depth_max =
+      std::max(summary.rollback_depth_max, g_manager.perf_rollback_depth_max);
+  if (g_manager.session)
+  {
+    summary.frames_ahead_total += gekko_frames_ahead(g_manager.session);
+    ++summary.frames_ahead_samples;
+  }
+}
+
+static void LogPerformanceSummary(std::chrono::steady_clock::time_point now,
+                                  std::string_view period)
+{
+  auto& summary = g_manager.perf_summary;
+  if (summary.frames == 0)
+    return;
+  const double seconds = std::chrono::duration<double>(now - summary.start).count();
+  NOTICE_LOG_FMT(
+      CORE,
+      "GekkoNet summary for {}: {:.1f} fps over {:.0f} s; worst frame gap {:.1f} ms, "
+      "gaps over 33/50 ms {}/{}; rollbacks {} (depth {:.2f} avg, {} max); replay "
+      "spikes {} (worst {:.1f} ms); frames ahead {:.2f} avg",
+      period, seconds > 0.0 ? summary.frames / seconds : 0.0, seconds, summary.worst_gap_ms,
+      summary.gaps_over_33_ms, summary.gaps_over_50_ms, summary.rollbacks,
+      summary.rollbacks ? static_cast<double>(summary.rollback_depth_total) / summary.rollbacks :
+                          0.0,
+      summary.rollback_depth_max, summary.replay_spikes, summary.worst_replay_spike_ms,
+      summary.frames_ahead_samples ? summary.frames_ahead_total / summary.frames_ahead_samples :
+                                     0.0);
+  summary = {};
+}
+
 void StopGekkoSession()
 {
   // DirtyPages::Disarm clears active-session JIT blocks.  Stop requests normally originate on the
@@ -3120,6 +3178,11 @@ void StopGekkoSession()
                  elapsed_ms());
   const bool had_session = g_manager.active.load(std::memory_order_relaxed) || g_manager.session ||
                            g_manager.simulated_peer_session || g_manager.native_adapter_active;
+  if (had_session)
+  {
+    AddWindowToPerformanceSummary();
+    LogPerformanceSummary(std::chrono::steady_clock::now(), "the session");
+  }
 
   g_manager.stop_requested.store(true, std::memory_order_relaxed);
   g_manager.active.store(false, std::memory_order_release);
@@ -3906,7 +3969,7 @@ static void MaybeLogPerformance(Core::System& system)
                               0,
       g_manager.tracked_bitmap_clear, g_manager.full_scan_benchmark);
 
-  NOTICE_LOG_FMT(
+  INFO_LOG_FMT(
       CORE,
       "GekkoNet perf: {:.1f} fps/{} frames; save {:.3f}/{:.3f} ms ({}); pump "
       "{:.3f}/{:.3f} ms; load {:.3f}/{:.3f} ms ({}); replay {} frames, exec "
@@ -3934,7 +3997,7 @@ static void MaybeLogPerformance(Core::System& system)
 
   if (g_manager.perf_replay_thread_cpu_count != 0)
   {
-    NOTICE_LOG_FMT(
+    INFO_LOG_FMT(
         CORE,
         "GekkoNet replay scheduling: thread CPU {:.3f}/{:.3f} ms avg/max; off-CPU "
         "{:.3f}/{:.3f} ms avg/max ({} replay frames, cpu {})",
@@ -3945,13 +4008,13 @@ static void MaybeLogPerformance(Core::System& system)
         Common::GetCurrentProcessorIndex());
   }
 
-  NOTICE_LOG_FMT(CORE,
-                 "GekkoNet resim transitions: enter SyncGPU {:.3f}/{:.3f} ms ({}); exit SyncGPU "
-                 "{:.3f}/{:.3f} ms ({})",
-                 average(g_manager.perf_resim_enter_sync_ms, g_manager.perf_resim_enter_sync_count),
-                 g_manager.perf_resim_enter_sync_max_ms, g_manager.perf_resim_enter_sync_count,
-                 average(g_manager.perf_resim_exit_sync_ms, g_manager.perf_resim_exit_sync_count),
-                 g_manager.perf_resim_exit_sync_max_ms, g_manager.perf_resim_exit_sync_count);
+  INFO_LOG_FMT(CORE,
+               "GekkoNet resim transitions: enter SyncGPU {:.3f}/{:.3f} ms ({}); exit SyncGPU "
+               "{:.3f}/{:.3f} ms ({})",
+               average(g_manager.perf_resim_enter_sync_ms, g_manager.perf_resim_enter_sync_count),
+               g_manager.perf_resim_enter_sync_max_ms, g_manager.perf_resim_enter_sync_count,
+               average(g_manager.perf_resim_exit_sync_ms, g_manager.perf_resim_exit_sync_count),
+               g_manager.perf_resim_exit_sync_max_ms, g_manager.perf_resim_exit_sync_count);
 
   if (IsDetailedResimProfilingEnabled())
   {
@@ -4057,14 +4120,14 @@ static void MaybeLogPerformance(Core::System& system)
         region_ms(false, ResimJitMemoryRegion::Other));
   }
 
-  NOTICE_LOG_FMT(CORE,
-                 "GekkoNet presentation cadence: gaps >20/>25/>33.3/>50 ms = {}/{}/{}/{} of {} "
-                 "real frames",
-                 g_manager.perf_real_gaps_over_20_ms, g_manager.perf_real_gaps_over_25_ms,
-                 g_manager.perf_real_gaps_over_33_ms, g_manager.perf_real_gaps_over_50_ms,
-                 g_manager.perf_real_interval_count);
+  INFO_LOG_FMT(CORE,
+               "GekkoNet presentation cadence: gaps >20/>25/>33.3/>50 ms = {}/{}/{}/{} of {} "
+               "real frames",
+               g_manager.perf_real_gaps_over_20_ms, g_manager.perf_real_gaps_over_25_ms,
+               g_manager.perf_real_gaps_over_33_ms, g_manager.perf_real_gaps_over_50_ms,
+               g_manager.perf_real_interval_count);
 
-  NOTICE_LOG_FMT(
+  INFO_LOG_FMT(
       CORE,
       "GekkoNet throttle: normal calls {}; requested {:.3f}/{:.3f} ms avg/max; actual "
       "{:.3f}/{:.3f} ms avg/max; first-after-burst calls {}; requested {:.3f}/{:.3f} ms "
@@ -4082,7 +4145,7 @@ static void MaybeLogPerformance(Core::System& system)
               throttle.post_burst_calls),
       static_cast<double>(throttle.post_burst_actual_max_ns) / 1'000'000.0);
 
-  NOTICE_LOG_FMT(
+  INFO_LOG_FMT(
       CORE,
       "GekkoNet replay callbacks: cpu_slices {:.2f}, boundary_setups {:.2f}, fifo {:.2f}, "
       "vi {:.2f}, dsp_audio {:.2f}, ios_ipc {:.2f}, devices {:.2f}, events_other {:.2f} "
@@ -4112,7 +4175,7 @@ static void MaybeLogPerformance(Core::System& system)
                                       .callbacks[static_cast<size_t>(ResimEventCategory::Other)]),
               g_manager.perf_replay_exec_count));
 
-  NOTICE_LOG_FMT(
+  INFO_LOG_FMT(
       CORE,
       "GekkoNet replay JIT memory helpers: reads {:.2f} calls/{:.3f} ms, writes {:.2f} "
       "calls/{:.3f} ms per replay frame",
@@ -4150,7 +4213,7 @@ static void MaybeLogPerformance(Core::System& system)
       g_manager.perf_load_phases.execution_barrier_ms + g_manager.perf_load_phases.dirty_pages_ms +
       g_manager.perf_load_phases.jit_ms + g_manager.perf_load_phases.l1_ms +
       g_manager.perf_load_phases.state_ms + g_manager.perf_load_phases.journal_ms;
-  NOTICE_LOG_FMT(
+  INFO_LOG_FMT(
       CORE,
       "GekkoNet snapshot phases: save barrier {:.3f} state {:.3f} dirty {:.3f} l1 {:.3f} "
       "journal {:.3f} other {:.3f} ms, state {:.1f} KiB; load barrier {:.3f} dirty {:.3f} "
@@ -4181,7 +4244,7 @@ static void MaybeLogPerformance(Core::System& system)
 
   if (g_manager.perf_save_phases.dirty_marked_pages != 0)
   {
-    NOTICE_LOG_FMT(
+    INFO_LOG_FMT(
         CORE,
         "GekkoNet dirty commit profile: bitmap/loop {:.3f} compare {:.3f} undo-log {:.3f} "
         "mirror-copy {:.3f} ms/save, marked {:.1f} changed {:.1f} pages/save",
@@ -4202,6 +4265,10 @@ static void MaybeLogPerformance(Core::System& system)
                    "mismatches in this window",
                    g_manager.perf_restore_checks, g_manager.perf_restore_mismatches);
   }
+
+  AddWindowToPerformanceSummary();
+  if (now - g_manager.perf_summary.start >= std::chrono::minutes(1))
+    LogPerformanceSummary(now, "the last minute");
 
   g_manager.perf_window_start = now;
   g_manager.perf_dirty_pages_start = dirty_pages;
@@ -4741,12 +4808,17 @@ static void ProcessFrameBoundary(const Core::CPUThreadGuard& guard, FrameBoundar
         g_manager.current_burst_exec_ms += elapsed;
       if (elapsed >= 10.0)
       {
-        NOTICE_LOG_FMT(CORE,
-                       "GekkoNet replay spike: frame {} exec {:.3f} ms, JIT compiled {} blocks in "
-                       "{:.3f} ms after invalidating {} blocks in this burst",
-                       g_manager.frame_execution_gekko_frame, elapsed, jit_blocks,
-                       static_cast<double>(jit_nanoseconds) / 1'000'000.0,
-                       g_manager.current_burst_jit_blocks_invalidated);
+        // Counted for the summary. A line for each one could add several in a row on this thread,
+        // exactly when it's already behind.
+        ++g_manager.perf_summary.replay_spikes;
+        g_manager.perf_summary.worst_replay_spike_ms =
+            std::max(g_manager.perf_summary.worst_replay_spike_ms, elapsed);
+        INFO_LOG_FMT(CORE,
+                     "GekkoNet replay spike: frame {} exec {:.3f} ms, JIT compiled {} blocks in "
+                     "{:.3f} ms after invalidating {} blocks in this burst",
+                     g_manager.frame_execution_gekko_frame, elapsed, jit_blocks,
+                     static_cast<double>(jit_nanoseconds) / 1'000'000.0,
+                     g_manager.current_burst_jit_blocks_invalidated);
       }
     }
     else
@@ -5081,6 +5153,36 @@ static void ProcessFrameBoundary(const Core::CPUThreadGuard& guard, FrameBoundar
         break;
       case GekkoPlayerConnected:
         NOTICE_LOG_FMT(CORE, "GekkoNet: Player handle {} connected!", sev->data.connected.handle);
+        break;
+      case GekkoPlayerDisconnected:
+        NOTICE_LOG_FMT(CORE, "GekkoNet: Player handle {} disconnected at frame {}",
+                       sev->data.disconnected.handle, gekko_current_frame(g_manager.session));
+        break;
+      case GekkoSpectatorPaused:
+        NOTICE_LOG_FMT(CORE, "GekkoNet: spectator paused at frame {}",
+                       gekko_current_frame(g_manager.session));
+        break;
+      case GekkoSpectatorUnpaused:
+        NOTICE_LOG_FMT(CORE, "GekkoNet: spectator unpaused at frame {}",
+                       gekko_current_frame(g_manager.session));
+        break;
+      case GekkoDesyncDetected:
+        // desync_detection is off, so this doesn't fire today.
+        NOTICE_LOG_FMT(CORE,
+                       "GekkoNet: desync with player handle {} at frame {} (checksum {:08x}, "
+                       "theirs {:08x})",
+                       sev->data.desynced.remote_handle, sev->data.desynced.frame,
+                       sev->data.desynced.local_checksum, sev->data.desynced.remote_checksum);
+        break;
+      case GekkoReplayFinished:
+        NOTICE_LOG_FMT(CORE, "GekkoNet: replay finished at frame {}",
+                       gekko_current_frame(g_manager.session));
+        break;
+      case GekkoReplayDesync:
+        NOTICE_LOG_FMT(CORE,
+                       "GekkoNet: replay desync at frame {} (checksum {:08x}, recorded {:08x})",
+                       sev->data.replay_desynced.frame, sev->data.replay_desynced.checksum,
+                       sev->data.replay_desynced.recorded_checksum);
         break;
       case GekkoSessionStarted:
         NOTICE_LOG_FMT(CORE, "GekkoNet: Session started! Rollback active.");
