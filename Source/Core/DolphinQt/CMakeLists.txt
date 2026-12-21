@@ -92,6 +92,8 @@ add_executable(brawlback-dolphin
   Config/ControllerInterface/DualShockUDPSettings.h
   Config/ControllerInterface/ServerStringValidator.cpp
   Config/ControllerInterface/ServerStringValidator.h
+  Config/ControllersDialog.cpp
+  Config/ControllersDialog.h
   Config/ControllersPane.cpp
   Config/ControllersPane.h
   Config/FilesystemWidget.cpp
@@ -371,6 +373,8 @@ add_executable(brawlback-dolphin
   QtUtils/UTF8CodePointCountValidator.h
   QtUtils/WindowActivationEventFilter.cpp
   QtUtils/WindowActivationEventFilter.h
+  QtUtils/WindowSystemInfo.cpp
+  QtUtils/WindowSystemInfo.h
   QtUtils/WrapInScrollArea.cpp
   QtUtils/WrapInScrollArea.h
   RenderWidget.cpp
