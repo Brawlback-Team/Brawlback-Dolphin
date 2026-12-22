@@ -487,6 +487,8 @@ int main(int argc, char* argv[])
     MainWindow win{Core::System::GetInstance(), std::move(boot),
                    static_cast<const char*>(options.get("movie")),
                    static_cast<const char*>(options.get("brawlback_ticket"))};
+    if (options.is_set("brawlback_settings"))
+      QTimer::singleShot(0, &win, &MainWindow::ShowSettingsWindow);
 
 #if defined(USE_ANALYTICS) && USE_ANALYTICS
     if (!managed_session && !Config::Get(Config::MAIN_ANALYTICS_PERMISSION_ASKED))
