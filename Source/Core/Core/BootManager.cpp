@@ -22,6 +22,8 @@
 #include "Common/CommonTypes.h"
 #include "Common/Config/Config.h"
 #include "Common/FileUtil.h"
+#include "Common/IOFile.h"
+#include "Common/Logging/Log.h"
 
 #include "Core/AchievementManager.h"
 #include "Core/Boot/Boot.h"
@@ -89,6 +91,26 @@ bool BootCore(Core::System& system, std::unique_ptr<BootParameters> boot,
     Config::AddLayer(ConfigLoaders::GenerateNetPlayConfigLoader(*netplay_settings));
     StartUp.bCopyWiiSaveNetplay = netplay_settings->savedata_load;
     StartUp.bIsSpectator = netplay_settings->spectator_mode;
+  }
+
+  if ((system.IsWii() || !boot->boot_session_data.GetBrawlReplayPath().empty()) &&
+      Config::Get(Config::MAIN_WII_SD_CARD))
+  {
+    const std::string sd_card_path = File::GetUserPath(F_WIISDCARDIMAGE_IDX);
+    if (!File::IsFile(sd_card_path) || !File::IOFile(sd_card_path, "rb").IsOpen())
+    {
+      ERROR_LOG_FMT(
+          BOOT,
+          "Wii SD card is enabled, but the configured SD card image could not be opened: {}. "
+          "Configure a valid SD card image in Config -> Wii, or disable \"Insert SD Card\".",
+          sd_card_path);
+      Pad::SetReplayBootInputEnabled(false);
+      Config::RemoveLayer(Config::LayerType::Netplay);
+      Config::RemoveLayer(Config::LayerType::GlobalGame);
+      Config::RemoveLayer(Config::LayerType::LocalGame);
+      StartUp.ResetRunningGameMetadata();
+      return false;
+    }
   }
 
   // Override out-of-region languages/countries to prevent games from crashing or behaving oddly
