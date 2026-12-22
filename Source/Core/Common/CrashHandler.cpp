@@ -12,6 +12,8 @@
 #include <string>
 #include <typeinfo>
 
+#include "Common/Logging/HideIpAddresses.h"
+
 #if defined(_WIN32)
 #include <windows.h>
 // windows.h has to come first.
@@ -106,6 +108,12 @@ public:
     return Add(digits + start);
   }
 
+  void HideIpAddresses()
+  {
+    m_length = Common::Log::HideIpAddresses(m_text, m_length);
+    m_text[m_length] = '\0';
+  }
+
   const char* Text() const { return m_text; }
   std::size_t Length() const { return m_length; }
 
@@ -168,6 +176,8 @@ void Write(const char* text, std::size_t length)
 
 void WriteLine(Line& line)
 {
+  // This doesn't go through the log manager, and an exception's message can say anything.
+  line.HideIpAddresses();
   line.Add("\n");
   Write(line.Text(), line.Length());
 }
@@ -265,8 +275,13 @@ void WriteDump(EXCEPTION_POINTERS* exception)
   if (file == INVALID_HANDLE_VALUE)
     return;
   MINIDUMP_EXCEPTION_INFORMATION information{GetCurrentThreadId(), exception, FALSE};
+  // The stacks hold the other players' IP addresses while we're sending to them, and players send
+  // us these files. MiniDumpFilterTriage takes out what the crashed thread's stack trace doesn't
+  // need. MiniDumpFilterMemory sounds like the one to use, but it left the addresses in when we
+  // tried it.
   const BOOL written = MiniDumpWriteDump(GetCurrentProcess(), pid, file,
-                                         static_cast<MINIDUMP_TYPE>(MiniDumpWithThreadInfo),
+                                         static_cast<MINIDUMP_TYPE>(MiniDumpWithThreadInfo |
+                                                                    MiniDumpFilterTriage),
                                          exception ? &information : nullptr, nullptr, nullptr);
   CloseHandle(file);
   s_line = {};

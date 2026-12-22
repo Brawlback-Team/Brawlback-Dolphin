@@ -19,6 +19,7 @@
 #include "Common/Config/Config.h"
 #include "Common/FileUtil.h"
 #include "Common/Logging/ConsoleListener.h"
+#include "Common/Logging/HideIpAddresses.h"
 #include "Common/Logging/Log.h"
 #include "Common/StringUtil.h"
 
@@ -240,9 +241,12 @@ std::string LogManager::FormatTimestamp(std::chrono::system_clock::time_point ti
 void LogManager::LogWithFullPath(LogLevel level, LogType type, const char* file, int line,
                                  const char* message)
 {
+  // Every log line goes through here, so this is where IP addresses are kept out of all of them.
+  std::string safe_message = message;
+  HideIpAddresses(&safe_message);
   const std::string msg =
       fmt::format("{} {}:{} {}[{}]: {}\n", GetTimestamp(), file, line,
-                  LOG_LEVEL_TO_CHAR[static_cast<int>(level)], GetShortName(type), message);
+                  LOG_LEVEL_TO_CHAR[static_cast<int>(level)], GetShortName(type), safe_message);
 
   for (const auto listener_id : m_listener_ids)
   {

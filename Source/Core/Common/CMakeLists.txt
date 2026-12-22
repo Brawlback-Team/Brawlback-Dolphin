@@ -104,6 +104,7 @@ add_library(common
   LinearDiskCache.h
   UnixUtil.h
   Logging/ConsoleListener.h
+  Logging/HideIpAddresses.h
   Logging/Log.h
   Logging/LogManager.cpp
   Logging/LogManager.h
