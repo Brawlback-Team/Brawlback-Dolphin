@@ -31,6 +31,7 @@
 #include <QWidget>
 
 #include "Common/Config/Config.h"
+#include "Common/CrashHandler.h"
 #include "Common/FileUtil.h"
 #include "Common/JsonUtil.h"
 #include "Common/MsgHandler.h"
@@ -249,6 +250,8 @@ static bool QtMsgAlertHandler(const char* caption, const char* text, bool yes_no
 
 int main(int argc, char* argv[])
 {
+  Common::CrashHandler::Install();
+
 #ifdef _WIN32
   const HANDLE stdout_handle = ::GetStdHandle(STD_OUTPUT_HANDLE);
   const HANDLE stderr_handle = ::GetStdHandle(STD_ERROR_HANDLE);

@@ -15,6 +15,7 @@
 #include <windows.h>
 #endif
 
+#include "Common/CrashHandler.h"
 #include "Common/ScopeGuard.h"
 #include "Core/Boot/Boot.h"
 #include "Core/BootManager.h"
@@ -186,6 +187,8 @@ static std::unique_ptr<Platform> GetPlatform(const optparse::Values& options)
 
 int main(const int argc, char* argv[])
 {
+  Common::CrashHandler::Install();
+
   const auto parser =
       CommandLineParse::CreateParser(CommandLineParse::ParserOptions::OmitGUIOptions);
   parser->add_option("-p", "--platform")

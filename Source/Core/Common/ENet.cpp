@@ -21,6 +21,7 @@
 
 #include "Common/CommonTypes.h"
 #include "Common/Logging/Log.h"
+#include "Common/Logging/RateLimit.h"
 
 namespace Common::ENet
 {
@@ -153,7 +154,14 @@ bool InterceptRendezvousDatagram(ENetHost* host, ENetEvent* event)
     if (host->receivedAddress.host != s_rendezvous_server.host ||
         host->receivedAddress.port != s_rendezvous_server.port)
     {
-      WARN_LOG_FMT(NETPLAY, "Ignoring rendezvous manifest from an address other than the server");
+      // Anyone can send these, as often as they like.
+      static Common::Log::RateLimit s_stray_manifests;
+      if (const auto skipped = s_stray_manifests.Next())
+      {
+        WARN_LOG_FMT(NETPLAY,
+                     "Ignoring rendezvous manifest from an address other than the server{}",
+                     Common::Log::Skipped(*skipped));
+      }
       event->type = static_cast<ENetEventType>(SKIPPABLE_EVENT);
       return true;
     }

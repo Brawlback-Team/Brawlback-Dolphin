@@ -12,6 +12,7 @@
 #include "Common/CommonTypes.h"
 #include "Common/GekkoDisassembler.h"
 #include "Common/Logging/Log.h"
+#include "Common/Logging/RateLimit.h"
 #include "Core/Config/MainSettings.h"
 #include "Core/Core.h"
 #include "Core/CoreTiming.h"
@@ -291,6 +292,19 @@ void Interpreter::unknown_instruction(Interpreter& interpreter, UGeckoInstructio
   ASSERT(Core::IsCPUThread());
   auto& system = interpreter.m_system;
   Core::CPUThreadGuard guard(system);
+
+  // A crashed game can run into these one after another, and each one logs the call stack and
+  // every register.
+  static Common::Log::RateLimit s_unknown_instructions;
+  const auto skipped = s_unknown_instructions.Next();
+  if (!skipped)
+  {
+    if (system.IsPauseOnPanicMode())
+      system.GetCPU().Break();
+    return;
+  }
+  if (*skipped != 0)
+    WARN_LOG_FMT(POWERPC, "{} more unknown instructions since the last one logged", *skipped);
 
   const u32 last_pc = interpreter.m_last_pc;
   const u32 opcode = PowerPC::MMU::HostRead<u32>(guard, last_pc);

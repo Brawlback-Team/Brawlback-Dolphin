@@ -19,11 +19,13 @@
 #include "Common/Common.h"
 #include "Common/CommonPaths.h"
 #include "Common/Config/Config.h"
+#include "Common/CrashHandler.h"
 #include "Common/FileUtil.h"
 #include "Common/Logging/Log.h"
 #include "Common/Logging/LogManager.h"
 #include "Common/MathUtil.h"
 #include "Common/MsgHandler.h"
+#include "Common/Version.h"
 
 #include "Core/Config/MainSettings.h"
 #include "Core/ConfigLoaders/BaseConfigLoader.h"
@@ -140,6 +142,11 @@ void Init()
   g_Config.Init();
   Discord::Init();
   Common::Log::LogManager::Init();
+  Common::CrashHandler::SetLogPaths(File::GetUserPath(F_MAINLOG_IDX),
+                                    File::GetUserPath(D_LOGS_IDX));
+  // The first line of each run, so a log on its own says which build wrote it.
+  NOTICE_LOG_FMT(COMMON, "Brawlback Dolphin {} ({}, commit {}) starting", Common::GetScmDescStr(),
+                 Common::GetScmBranchStr(), Common::GetScmRevGitStr());
   VideoBackendBase::ActivateBackend(Config::Get(Config::MAIN_GFX_BACKEND));
   Statistics::Init();
 
