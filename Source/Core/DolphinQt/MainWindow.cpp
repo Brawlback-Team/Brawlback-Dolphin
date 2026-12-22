@@ -185,23 +185,11 @@ static void InstallSignalHandler()
 }
 #endif
 
-// Lets a real Wii Remote play a match. "Real Wii Remote" in the Controllers window hands the remote
-// straight to the game, and rollback can't send or replay that. An emulated Wii Remote that's
-// mapped to the real one works the same for the player, and its input is what matches already send.
-// All of this is only for this run, so the player's settings stay as they are.
-static void UseRealWiimoteForMatch()
+static constexpr std::string_view REAL_WIIMOTE_PROFILE = "Real Wii Remote";
+
+// Hands the first real Wii Remote to the emulated controllers. All of this is only for this run.
+static void ConnectRealWiimoteForRun()
 {
-  if (Config::Get(Config::GetInfoForWiimoteSource(0)) != WiimoteSource::Real)
-    return;
-
-  const std::string profile =
-      Wiimote::GetConfig()->GetSysProfileDirectoryPath() + "Real Wii Remote.ini";
-  if (!Wiimote::GetConfig()->SetRunProfile(0, profile))
-  {
-    ERROR_LOG_FMT(NETPLAY, "Managed launch: the Real Wii Remote profile is missing");
-    return;
-  }
-
   {
     Config::ConfigChangeCallbackGuard config_guard;
     // Any slot still set to Real would take the remote for itself.
@@ -215,10 +203,59 @@ static void UseRealWiimoteForMatch()
     // Lets a remote that dropped or fell asleep come back during the match.
     Config::SetCurrent(Config::MAIN_WIIMOTE_CONTINUOUS_SCANNING, true);
   }
-  Wiimote::LoadConfig();
   // Neither of these settings is picked up until these run.
   WiimoteReal::Initialize(Wiimote::InitializeMode::DO_NOT_WAIT_FOR_WIIMOTES);
   WiimoteReal::HandleWiimotesInControllerInterfaceSettingChange();
+}
+
+// Plays this run with one of the mappings in Sys/Profiles instead of the player's own, which is
+// left as it is. Returns false if there's no such profile for this kind of controller.
+static bool UseInputProfileForRun(bool use_wiimote, std::string_view name, std::string device)
+{
+  InputConfig* const config = use_wiimote ? Wiimote::GetConfig() : Pad::GetConfig();
+  const std::string path = fmt::format("{}{}.ini", config->GetSysProfileDirectoryPath(), name);
+
+  // With no device picked and none in the profile, use the one Dolphin's own defaults are for. That
+  // is the keyboard and mouse, which has a different name on every platform.
+  Common::IniFile profile;
+  if (device.empty() && profile.Load(path) &&
+      !profile.GetOrCreateSection("Profile")->Exists("Device"))
+  {
+    device = g_controller_interface.GetDefaultDeviceString();
+  }
+  if (!config->SetRunProfile(0, path, device))
+    return false;
+
+  if (use_wiimote)
+  {
+    if (name == REAL_WIIMOTE_PROFILE)
+      ConnectRealWiimoteForRun();
+    Wiimote::LoadConfig();
+  }
+  else
+  {
+    // Port 1 may be set to the GameCube adapter, which doesn't go through a mapping.
+    Config::SetCurrent(Config::GetInfoForSIDevice(0), SerialInterface::SIDEVICE_GC_CONTROLLER);
+    Pad::LoadConfig();
+  }
+  NOTICE_LOG_FMT(NETPLAY, "Managed launch: using input profile '{}' with device '{}'", name,
+                 device.empty() ? "from the profile" : device);
+  return true;
+}
+
+// Lets a real Wii Remote play a match. "Real Wii Remote" in the Controllers window hands the remote
+// straight to the game, and rollback can't send or replay that. An emulated Wii Remote that's
+// mapped to the real one works the same for the player, and its input is what matches already send.
+static void UseRealWiimoteForMatch()
+{
+  if (Config::Get(Config::GetInfoForWiimoteSource(0)) != WiimoteSource::Real)
+    return;
+
+  if (!UseInputProfileForRun(true, REAL_WIIMOTE_PROFILE, {}))
+  {
+    ERROR_LOG_FMT(NETPLAY, "Managed launch: the Real Wii Remote profile is missing");
+    return;
+  }
   NOTICE_LOG_FMT(NETPLAY, "Managed launch: Wii Remote 1 is set to Real, so the first connected Wii "
                           "Remote plays this match through the emulated one");
 }
@@ -2146,6 +2183,8 @@ void MainWindow::StartManagedNetPlay()
   const auto replay_controller_tag = read_string("controller_tag");
   const auto replay_controller_profile = read_string("controller_profile");
   const auto local_controller_type = read_string("controller_type");
+  const auto input_profile = read_string("input_profile");
+  const auto input_device = read_string("input_device");
   const auto session_fingerprint = read_string("session_fingerprint");
   const auto gamecube_memory_card_path = read_string("gamecube_memory_card_path");
   const auto wii_nand_path = read_string("wii_nand_path");
@@ -2309,6 +2348,12 @@ void MainWindow::StartManagedNetPlay()
     Config::SetCurrent(Config::MAIN_RUSH_FRAME_PRESENTATION, false);
 
     const bool use_wiimote = *local_controller_type == "wiimote";
+    if (input_profile &&
+        !UseInputProfileForRun(use_wiimote, *input_profile, input_device.value_or("")))
+    {
+      FailManagedSession("The input profile doesn't fit this controller type");
+      return;
+    }
     const SerialInterface::SIDevices configured_gamecube =
         Config::Get(Config::GetInfoForSIDevice(0));
     const SerialInterface::SIDevices local_gamecube =
@@ -2945,9 +2990,19 @@ void MainWindow::StartManagedNetPlay()
     return;
   }
 
-  if (m_managed_session->game_platform != 0 &&
-      m_managed_session->controller_types[m_managed_session->seat] ==
-          static_cast<u8>(Rollback::ControllerType::Wiimote))
+  const bool local_uses_wiimote = m_managed_session->game_platform != 0 &&
+                                  m_managed_session->controller_types[m_managed_session->seat] ==
+                                      static_cast<u8>(Rollback::ControllerType::Wiimote);
+  if (input_profile)
+  {
+    if (!UseInputProfileForRun(local_uses_wiimote, *input_profile, input_device.value_or("")))
+    {
+      FailManagedSession("The input profile doesn't fit this controller type");
+      m_managed_session.reset();
+      return;
+    }
+  }
+  else if (local_uses_wiimote)
   {
     UseRealWiimoteForMatch();
   }
