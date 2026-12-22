@@ -32,7 +32,12 @@
 #endif
 #endif
 
-#if !defined(_MSC_VER)
+#if defined(_MSC_VER)
+#include <ehdata.h>
+
+// The C++ runtime exports this, but none of its public headers declare it.
+extern "C" void** __cdecl __current_exception();
+#else
 #include <cxxabi.h>
 #endif
 
@@ -180,6 +185,25 @@ std::string TypeName(const std::type_info& type)
 #endif
 }
 
+#ifdef _MSC_VER
+// We can't use typeid here, because our Windows builds turn RTTI off with /GR-. Turning it back on
+// for just this file isn't enough, since an exception thrown from any other file still wouldn't
+// have the type info typeid looks for. The compiler does always record the type next to the throw
+// itself so catch can match it, so we read it from there. Only call this from inside a catch.
+const std::type_info* CurrentExceptionType()
+{
+  const auto* record = static_cast<const EHExceptionRecord*>(*__current_exception());
+  if (!record || !PER_IS_MSVC_EH(record) || !PER_PTHROW(record))
+    return nullptr;
+  const auto image_base = reinterpret_cast<std::uintptr_t>(PER_PTHROWIB(record));
+  // The first type in the list is the one that was thrown. Its base classes come after it.
+  const auto* types = THROW_CTARRAY_IB(PER_THROW(record), image_base);
+  const auto* thrown =
+      reinterpret_cast<const CatchableType*>(image_base + types->arrayOfCatchableTypes[0]);
+  return reinterpret_cast<const std::type_info*>(CT_PTD_IB(*thrown, image_base));
+}
+#endif
+
 // What std::terminate is about to end Dolphin for, if anything: the type and message of the
 // exception nothing caught.
 void DescribeCurrentException(Line& line)
@@ -193,7 +217,13 @@ void DescribeCurrentException(Line& line)
   }
   catch (const std::exception& error)
   {
+#ifdef _MSC_VER
+    const std::type_info* type = CurrentExceptionType();
+    line.Add(": ").Add(type ? TypeName(*type).c_str() : "std::exception");
+    line.Add(": ").Add(error.what());
+#else
     line.Add(": ").Add(TypeName(typeid(error)).c_str()).Add(": ").Add(error.what());
+#endif
   }
   catch (...)
   {
