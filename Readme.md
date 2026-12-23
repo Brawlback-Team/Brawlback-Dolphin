@@ -60,6 +60,25 @@ Please read the [FAQ](https://dolphin-emu.org/docs/faq/) before using Dolphin.
 
 Dolphin can only be installed on devices that satisfy the above requirements. Attempting to install on an unsupported device will fail and display an error message.
 
+## Releasing
+
+Releases use [semantic versioning](https://semver.org/). The Brawlback client refuses a major version it doesn't know, so pick the next version by what changed:
+
+* **Major**: the client has to change too, such as a new launch ticket `schema_version`.
+* **Minor**: new features that work with the current client.
+* **Patch**: fixes only.
+
+To make a release, tag the commit on `master` and push the tag:
+
+```sh
+git tag v1.2.3
+git push origin v1.2.3
+```
+
+CI builds and tests that commit, then drafts a release with the three .zips and `SHA256SUMS`. Check the draft and publish it on GitHub. A published version never changes: a fix gets a new version.
+
+Players get it once the matchmaking server's `dolphin.json` names that version.
+
 ## Building
 
 You may find building instructions on the appropriate wiki page for your operating system:
