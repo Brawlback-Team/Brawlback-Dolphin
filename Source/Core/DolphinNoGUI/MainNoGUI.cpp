@@ -306,8 +306,12 @@ int main(const int argc, char* argv[])
 
   DolphinAnalytics::Instance().ReportDolphinStart("nogui");
 
-  if (!BootManager::BootCore(Core::System::GetInstance(), std::move(boot), wsi))
+  if (const auto boot_result =
+          BootManager::BootCore(Core::System::GetInstance(), std::move(boot), wsi);
+      !boot_result)
   {
+    if (!boot_result.error().empty())
+      fprintf(stderr, "%s\n", boot_result.error().c_str());
     fprintf(stderr, "Could not boot the specified file\n");
     return 1;
   }

@@ -22,6 +22,8 @@
 #include "Common/CommonTypes.h"
 #include "Common/Config/Config.h"
 #include "Common/FileUtil.h"
+#include "Common/IOFile.h"
+#include "Common/Logging/Log.h"
 
 #include "Core/AchievementManager.h"
 #include "Core/Boot/Boot.h"
@@ -46,18 +48,19 @@
 namespace BootManager
 {
 // Boot the ISO or file
-bool BootCore(Core::System& system, std::unique_ptr<BootParameters> boot,
-              const WindowSystemInfo& wsi)
+std::expected<void, std::string> BootCore(Core::System& system,
+                                          std::unique_ptr<BootParameters> boot,
+                                          const WindowSystemInfo& wsi)
 {
   if (!boot)
-    return false;
+    return std::unexpected(std::string{});
 
   Pad::SetReplayBootInputEnabled(!boot->boot_session_data.GetBrawlReplayPath().empty());
 
   SConfig& StartUp = SConfig::GetInstance();
 
   if (!StartUp.SetPathsAndGameMetadata(system, *boot))
-    return false;
+    return std::unexpected(std::string{});
 
   // Movie settings
   auto& movie = system.GetMovie();
@@ -84,11 +87,31 @@ bool BootCore(Core::System& system, std::unique_ptr<BootParameters> boot,
   {
     const NetPlay::NetSettings* netplay_settings = boot->boot_session_data.GetNetplaySettings();
     if (!netplay_settings)
-      return false;
+      return std::unexpected(std::string{});
 
     Config::AddLayer(ConfigLoaders::GenerateNetPlayConfigLoader(*netplay_settings));
     StartUp.bCopyWiiSaveNetplay = netplay_settings->savedata_load;
     StartUp.bIsSpectator = netplay_settings->spectator_mode;
+  }
+
+  if ((system.IsWii() || !boot->boot_session_data.GetBrawlReplayPath().empty()) &&
+      Config::Get(Config::MAIN_WII_SD_CARD))
+  {
+    const std::string sd_card_path = File::GetUserPath(F_WIISDCARDIMAGE_IDX);
+    if (!File::IsFile(sd_card_path) || !File::IOFile(sd_card_path, "rb").IsOpen())
+    {
+      const std::string error = fmt::format(
+          "Wii SD card is enabled, but the configured SD card image could not be opened: {}. "
+          "Configure a valid SD card image in Config -> Wii, or disable \"Insert SD Card\".",
+          sd_card_path);
+      ERROR_LOG_FMT(BOOT, "{}", error);
+      Pad::SetReplayBootInputEnabled(false);
+      Config::RemoveLayer(Config::LayerType::Netplay);
+      Config::RemoveLayer(Config::LayerType::GlobalGame);
+      Config::RemoveLayer(Config::LayerType::LocalGame);
+      StartUp.ResetRunningGameMetadata();
+      return std::unexpected(error);
+    }
   }
 
   // Override out-of-region languages/countries to prevent games from crashing or behaving oddly
@@ -195,15 +218,22 @@ bool BootCore(Core::System& system, std::unique_ptr<BootParameters> boot,
                         std::holds_alternative<BootParameters::Disc>(boot->parameters);
   if (load_ipl)
   {
-    return Core::Init(
-        system,
-        std::make_unique<BootParameters>(
-            BootParameters::IPL{StartUp.m_region,
-                                std::move(std::get<BootParameters::Disc>(boot->parameters))},
-            std::move(boot->boot_session_data)),
-        wsi);
+    if (!Core::Init(
+            system,
+            std::make_unique<BootParameters>(
+                BootParameters::IPL{StartUp.m_region,
+                                    std::move(std::get<BootParameters::Disc>(boot->parameters))},
+                std::move(boot->boot_session_data)),
+            wsi))
+    {
+      return std::unexpected(std::string{});
+    }
+    return {};
   }
-  return Core::Init(system, std::move(boot), wsi);
+
+  if (!Core::Init(system, std::move(boot), wsi))
+    return std::unexpected(std::string{});
+  return {};
 }
 
 void RestoreConfig()

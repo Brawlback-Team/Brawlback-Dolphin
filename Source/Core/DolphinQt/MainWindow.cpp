@@ -1517,10 +1517,18 @@ void MainWindow::BootGame(std::unique_ptr<BootParameters>&& parameters)
                Config::Get(Config::MAIN_GFX_BACKEND));
 
   // Boot up, show an error if it fails to load the game.
-  if (!BootManager::BootCore(m_system, std::move(parameters),
-                             QtUtils::GetWindowSystemInfo(m_render_widget->windowHandle())))
+  if (const auto boot_result = BootManager::BootCore(
+          m_system, std::move(parameters), QtUtils::GetWindowSystemInfo(m_render_widget->windowHandle()));
+      !boot_result)
   {
-    ModalMessageBox::critical(this, tr("Error"), tr("Failed to init core"), QMessageBox::Ok);
+    ModalMessageBox error_dialog(this);
+    error_dialog.setIcon(QMessageBox::Critical);
+    error_dialog.setWindowTitle(tr("Error"));
+    error_dialog.setText(tr("Failed to init core"));
+    if (!boot_result.error().empty())
+      error_dialog.setInformativeText(QString::fromStdString(boot_result.error()));
+    error_dialog.setStandardButtons(QMessageBox::Ok);
+    error_dialog.exec();
     HideRenderWidget();
     return;
   }

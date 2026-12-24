@@ -286,6 +286,12 @@ s32 SDIOSlot0Device::ExecuteCommand(const Request& request, u32 buffer_in, u32 b
     INFO_LOG_FMT(IOS_SD, "{}Read {} Block(s) from {:#010x} bsize {} into {:#010x}!",
                  req.isDMA ? "DMA " : "", req.blocks, req.arg, req.bsize, req.addr);
 
+    if (!m_card.IsOpen())
+    {
+      ERROR_LOG_FMT(IOS_SD, "Read Failed - SD card image is not open");
+      return RET_FAIL;
+    }
+
     const u32 size = req.bsize * req.blocks;
     const u64 address = GetAddressFromRequest(req.arg);
 
