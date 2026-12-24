@@ -1518,12 +1518,7 @@ void NetPlayClient::OnSyncSaveDataNotify(sf::Packet& packet)
                  m_sync_save_data_count);
 
   if (m_sync_save_data_count == 0)
-  {
-    // An empty synchronization is still the fresh result for this boot generation. Record it
-    // explicitly so StartGame does not mistake a valid zero-chunk response for stale/missing data.
-    SetWiiSyncData(nullptr, {}, {});
     SyncSaveDataResponse(true);
-  }
   else
     m_dialog->AppendChat(Common::GetStringT("Synchronizing save data..."));
 }
@@ -2709,6 +2704,11 @@ void NetPlayClient::SyncSaveDataResponse(const bool success)
   {
     if (++m_sync_save_data_success_count >= m_sync_save_data_count)
     {
+      // GameCube games have no Wii save to send. Everything the host promised has arrived, so
+      // StartGame shouldn't keep waiting for one.
+      if (!m_wii_sync_data_ready)
+        SetWiiSyncData(nullptr, {}, {});
+
       sf::Packet response_packet;
       response_packet << MessageID::SyncSaveData;
       response_packet << SyncSaveDataID::Success;
