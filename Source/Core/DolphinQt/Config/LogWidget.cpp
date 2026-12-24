@@ -19,7 +19,8 @@ constexpr int UPDATE_LOG_DELAY = 100;
 // Maximum lines to process at a time
 constexpr size_t MAX_LOG_LINES_TO_UPDATE = 200;
 // Timestamp length
-constexpr size_t TIMESTAMP_LENGTH = 10;
+// The length of LogManager::FormatTimestamp's output.
+constexpr size_t TIMESTAMP_LENGTH = 24;
 
 // A helper function to construct QString from std::string_view in one line
 static QString QStringFromStringView(std::string_view str)

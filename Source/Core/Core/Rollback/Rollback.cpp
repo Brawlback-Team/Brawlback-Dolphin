@@ -16,6 +16,7 @@
 #include "Common/ChunkFile.h"
 #include "Common/FPURoundMode.h"
 #include "Common/Logging/Log.h"
+#include "Common/Logging/RateLimit.h"
 #include "Core/Core.h"
 #include "Core/DSPEmulator.h"
 #include "Core/HW/DSP.h"
@@ -159,7 +160,13 @@ bool RestoreSplitVideoState(Core::System& system,
       snapshot->state.load(std::memory_order_acquire) == SnapshotRing::VideoCaptureState::Ready;
   if (!ready)
   {
-    ERROR_LOG_FMT(CORE, "Rollback: split video state was not ready at load");
+    // Once this starts it can happen on every load.
+    static Common::Log::RateLimit s_not_ready;
+    if (const auto skipped = s_not_ready.Next())
+    {
+      ERROR_LOG_FMT(CORE, "Rollback: split video state was not ready at load{}",
+                    Common::Log::Skipped(*skipped));
+    }
     return false;
   }
 
@@ -1285,13 +1292,11 @@ bool SnapshotRing::LoadSlot(Core::System& system, s64 frame, bool redisplay)
 
   const auto icache_jit_start = std::chrono::steady_clock::now();
   const auto& restored_icache = system.GetPPCState().iCache;
-  std::size_t changed_icache_lines = 0;
   const auto invalidate_icache_physical_line = [&](u32 physical) {
     if (physical & PowerPC::CACHE_VMEM_BIT)
       jit.InvalidateICache(physical | 0x60000000u, JIT_CACHE_LINE, true);
     else
       jit.EraseBlocksForRestoredRange(physical, JIT_CACHE_LINE);
-    ++changed_icache_lines;
   };
 
   const auto matches_restored_ram = [&](u32 address,
@@ -1359,11 +1364,6 @@ bool SnapshotRing::LoadSlot(Core::System& system, s64 frame, bool redisplay)
     }
   }
   m_last_load_timings.jit_ms += MillisecondsSince(icache_jit_start);
-  if (changed_icache_lines != 0 && frame >= 278 && frame <= 281)
-  {
-    NOTICE_LOG_FMT(CORE, "Rollback JIT: frame {} invalidated {} restored I-cache lines", frame,
-                   changed_icache_lines);
-  }
 
   // Runtime-learned JIT facts are snapshot state. Restore the tiny learned-address sets exactly
   // and invalidate translations whose compilation facts changed. Compilations themselves are a

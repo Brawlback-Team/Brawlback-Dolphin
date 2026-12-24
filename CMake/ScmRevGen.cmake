@@ -7,7 +7,8 @@ if(GIT_FOUND)
       OUTPUT_VARIABLE DOLPHIN_WC_REVISION
       OUTPUT_STRIP_TRAILING_WHITESPACE)
   # defines DOLPHIN_WC_DESCRIBE
-  execute_process(WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} COMMAND ${GIT_EXECUTABLE} describe --always --long --dirty
+  # Only version tags like v1.2.3 count, so other tags such as stable can't end up as the version.
+  execute_process(WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} COMMAND ${GIT_EXECUTABLE} describe --tags --match v[0-9]* --always --long --dirty
       OUTPUT_VARIABLE DOLPHIN_WC_DESCRIBE
       OUTPUT_STRIP_TRAILING_WHITESPACE)
 
@@ -24,7 +25,7 @@ if(GIT_FOUND)
       OUTPUT_STRIP_TRAILING_WHITESPACE)
 
   # defines DOLPHIN_WC_TAG
-  execute_process(WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} COMMAND ${GIT_EXECUTABLE} describe --exact-match HEAD
+  execute_process(WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} COMMAND ${GIT_EXECUTABLE} describe --tags --match v[0-9]* --exact-match HEAD
     OUTPUT_VARIABLE DOLPHIN_WC_TAG
     OUTPUT_STRIP_TRAILING_WHITESPACE
     ERROR_QUIET)

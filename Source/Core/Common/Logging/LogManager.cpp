@@ -7,6 +7,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <memory>
 #include <mutex>
@@ -18,6 +19,7 @@
 #include "Common/Config/Config.h"
 #include "Common/FileUtil.h"
 #include "Common/Logging/ConsoleListener.h"
+#include "Common/Logging/HideIpAddresses.h"
 #include "Common/Logging/Log.h"
 #include "Common/StringUtil.h"
 
@@ -210,22 +212,41 @@ void LogManager::Log(LogLevel level, LogType type, const char* file, int line, c
 
 std::string LogManager::GetTimestamp()
 {
+  return FormatTimestamp(std::chrono::system_clock::now());
+}
+
+std::string LogManager::FormatTimestamp(std::chrono::system_clock::time_point time)
+{
   // NOTE: the Qt LogWidget hardcodes the expected length of the timestamp portion of the log line,
   // so ensure they stay in sync
 
-  // We want milliseconds *and not hours*, so can't directly use STL formatters
-  const auto now = std::chrono::system_clock::now();
-  const auto now_s = std::chrono::floor<std::chrono::seconds>(now);
-  const auto now_ms = std::chrono::floor<std::chrono::milliseconds>(now);
-  return fmt::format("{:%M:%S}:{:03}", now_s, (now_ms - now_s).count());
+  // The full date and time in UTC, so a line from an hour-long session can still be placed. Not
+  // through TimeUtil, which logs when it fails and would end up back here.
+  const auto seconds = std::chrono::floor<std::chrono::seconds>(time);
+  const auto milliseconds = std::chrono::floor<std::chrono::milliseconds>(time) - seconds;
+  const std::time_t since_epoch = std::chrono::system_clock::to_time_t(seconds);
+  std::tm utc{};
+#ifdef _MSC_VER
+  const bool converted = gmtime_s(&utc, &since_epoch) == 0;
+#else
+  const bool converted = gmtime_r(&since_epoch, &utc) != nullptr;
+#endif
+  if (!converted)
+    return "0000-00-00T00:00:00.000Z";
+  return fmt::format("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z", utc.tm_year + 1900,
+                     utc.tm_mon + 1, utc.tm_mday, utc.tm_hour, utc.tm_min, utc.tm_sec,
+                     milliseconds.count());
 }
 
 void LogManager::LogWithFullPath(LogLevel level, LogType type, const char* file, int line,
                                  const char* message)
 {
+  // Every log line goes through here, so this is where IP addresses are kept out of all of them.
+  std::string safe_message = message;
+  HideIpAddresses(&safe_message);
   const std::string msg =
       fmt::format("{} {}:{} {}[{}]: {}\n", GetTimestamp(), file, line,
-                  LOG_LEVEL_TO_CHAR[static_cast<int>(level)], GetShortName(type), message);
+                  LOG_LEVEL_TO_CHAR[static_cast<int>(level)], GetShortName(type), safe_message);
 
   for (const auto listener_id : m_listener_ids)
   {

@@ -134,6 +134,7 @@
 #include "DolphinQt/QtUtils/QueueOnObject.h"
 #include "DolphinQt/QtUtils/RunOnObject.h"
 #include "DolphinQt/QtUtils/WindowActivationEventFilter.h"
+#include "DolphinQt/QtUtils/WindowSystemInfo.h"
 #include "DolphinQt/RenderWidget.h"
 #include "DolphinQt/ReplayControlBar.h"
 #include "DolphinQt/ResourcePackManager.h"
@@ -225,50 +226,6 @@ static bool LoadManagedGeckoCodes(const std::string& path)
   NOTICE_LOG_FMT(NETPLAY, "Managed launch: loaded {} Gecko code(s) from '{}'", active_codes.size(),
                  path);
   return true;
-}
-
-static WindowSystemType GetWindowSystemType()
-{
-  // Determine WSI type based on Qt platform.
-  QString platform_name = QGuiApplication::platformName();
-  if (platform_name == QStringLiteral("windows"))
-    return WindowSystemType::Windows;
-  else if (platform_name == QStringLiteral("cocoa"))
-    return WindowSystemType::MacOS;
-  else if (platform_name == QStringLiteral("xcb"))
-    return WindowSystemType::X11;
-  else if (platform_name == QStringLiteral("wayland"))
-    return WindowSystemType::Wayland;
-  else if (platform_name == QStringLiteral("haiku"))
-    return WindowSystemType::Haiku;
-
-  ModalMessageBox::critical(
-      nullptr, QStringLiteral("Error"),
-      QString::asprintf("Unknown Qt platform: %s", platform_name.toStdString().c_str()));
-  return WindowSystemType::Headless;
-}
-
-static WindowSystemInfo GetWindowSystemInfo(QWindow* window)
-{
-  WindowSystemInfo wsi;
-  wsi.type = GetWindowSystemType();
-
-  // Our Win32 Qt external doesn't have the private API.
-#if defined(WIN32) || defined(__APPLE__) || defined(__HAIKU__)
-  wsi.render_window = window ? reinterpret_cast<void*>(window->winId()) : nullptr;
-  wsi.render_surface = wsi.render_window;
-#else
-  QPlatformNativeInterface* pni = QGuiApplication::platformNativeInterface();
-  wsi.display_connection = pni->nativeResourceForWindow("display", window);
-  if (wsi.type == WindowSystemType::Wayland)
-    wsi.render_window = window ? pni->nativeResourceForWindow("surface", window) : nullptr;
-  else
-    wsi.render_window = window ? reinterpret_cast<void*>(window->winId()) : nullptr;
-  wsi.render_surface = wsi.render_window;
-#endif
-  wsi.render_surface_scale = window ? static_cast<float>(window->devicePixelRatio()) : 1.0f;
-
-  return wsi;
 }
 
 static std::vector<std::string> StringListToStdVector(const QStringList& list)
@@ -451,7 +408,7 @@ MainWindow::~MainWindow()
 
 WindowSystemInfo MainWindow::GetWindowSystemInfo() const
 {
-  return ::GetWindowSystemInfo(m_render_widget->windowHandle());
+  return QtUtils::GetWindowSystemInfo(m_render_widget->windowHandle());
 }
 
 void MainWindow::InitControllers()
@@ -459,7 +416,7 @@ void MainWindow::InitControllers()
   if (g_controller_interface.IsInit())
     return;
 
-  UICommon::InitControllers(::GetWindowSystemInfo(windowHandle()));
+  UICommon::InitControllers(QtUtils::GetWindowSystemInfo(windowHandle()));
 
   m_hotkey_scheduler = new HotkeyScheduler();
   m_hotkey_scheduler->Start();
@@ -1561,7 +1518,7 @@ void MainWindow::BootGame(std::unique_ptr<BootParameters>&& parameters)
 
   // Boot up, show an error if it fails to load the game.
   if (const auto boot_result = BootManager::BootCore(
-          m_system, std::move(parameters), ::GetWindowSystemInfo(m_render_widget->windowHandle()));
+          m_system, std::move(parameters), QtUtils::GetWindowSystemInfo(m_render_widget->windowHandle()));
       !boot_result)
   {
     ModalMessageBox error_dialog(this);
@@ -1679,7 +1636,7 @@ void MainWindow::HideRenderWidget(bool reinit, bool is_exit)
     // The controller interface will still be registered to the old render widget, if the core
     // has booted. Therefore, we should re-bind it to the main window for now. When the core
     // is next started, it will be swapped back to the new render widget.
-    g_controller_interface.ChangeWindow(::GetWindowSystemInfo(windowHandle()).render_window,
+    g_controller_interface.ChangeWindow(QtUtils::GetWindowSystemInfo(windowHandle()).render_window,
                                         is_exit ? ControllerInterface::WindowChangeReason::Exit :
                                                   ControllerInterface::WindowChangeReason::Other);
   }
@@ -1720,7 +1677,7 @@ void MainWindow::ShowSettingsWindow()
   if (!m_settings_window)
   {
 #ifdef HAVE_XRANDR
-    if (GetWindowSystemType() == WindowSystemType::X11)
+    if (QtUtils::GetWindowSystemType() == WindowSystemType::X11)
     {
       m_xrr_config = std::make_unique<X11Utils::XRRConfiguration>(
           static_cast<Display*>(QGuiApplication::platformNativeInterface()->nativeResourceForWindow(

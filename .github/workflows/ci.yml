@@ -1,10 +1,13 @@
 name: Brawlback Dolphin Builder
-run-name: nightly (${{ github.sha }})
+run-name: ${{ github.ref_type == 'tag' && github.ref_name || format('nightly ({0})', github.sha) }}
 
 on:
   push:
     branches:
       - master
+    # Pushing a version tag, like v1.2.3, builds that commit and drafts its release.
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
 
 permissions:
   contents: read
@@ -461,7 +464,7 @@ jobs:
 
     - name: Set Version
       run: |
-        echo "DOLPHINVER=$(git describe --tags --always --long)" >> "$GITHUB_ENV"
+        echo "DOLPHINVER=$(git describe --tags --match 'v[0-9]*' --always --long)" >> "$GITHUB_ENV"
 
     - name: Cache ccache
       uses: actions/cache@v4
@@ -663,3 +666,37 @@ jobs:
         name: nightly-linux-unit-test-report
         path: build/unit-tests.xml
         if-no-files-found: warn
+
+  draft_release:
+    name: Draft Release
+    if: github.ref_type == 'tag'
+    needs:
+      - build_windows_x86_64
+      - unit_tests_windows
+      - build_macos
+      - unit_tests_macos
+      - build_appimage
+      - unit_tests_linux
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+    - name: Download Dolphin ZIPs
+      uses: actions/download-artifact@v4
+      with:
+        pattern: Brawlback-Dolphin-*-x86_64
+        path: release
+        merge-multiple: true
+
+    # It stays a draft until someone publishes it on GitHub. Clients check their .zip against SHA256SUMS.
+    - name: Draft the release
+      working-directory: release
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        TAG: ${{ github.ref_name }}
+      run: |
+        zips=(Brawlback-Dolphin-{Windows,macOS,Linux}-x86_64.zip)
+        sha256sum "${zips[@]}" > SHA256SUMS
+        gh release create "$TAG" "${zips[@]}" SHA256SUMS \
+          --draft --verify-tag --title "Brawlback Dolphin $TAG" --generate-notes

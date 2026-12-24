@@ -31,6 +31,7 @@
 #include <QWidget>
 
 #include "Common/Config/Config.h"
+#include "Common/CrashHandler.h"
 #include "Common/FileUtil.h"
 #include "Common/JsonUtil.h"
 #include "Common/MsgHandler.h"
@@ -41,14 +42,15 @@
 #include "Core/Config/MainSettings.h"
 #include "Core/Config/UISettings.h"
 #include "Core/Core.h"
-#include "Core/ManagedLaunch/ManagedLaunchSchema.h"
 #include "Core/DolphinAnalytics.h"
+#include "Core/ManagedLaunch/ManagedLaunchSchema.h"
 #include "Core/System.h"
 
 #include "DiscIO/Enums.h"
 #include "DiscIO/Volume.h"
 #include "DiscIO/VolumeVerifier.h"
 
+#include "DolphinQt/Config/ControllersDialog.h"
 #include "DolphinQt/Host.h"
 #include "DolphinQt/MainWindow.h"
 #include "DolphinQt/QtUtils/AnalyticsPrompt.h"
@@ -249,6 +251,8 @@ static bool QtMsgAlertHandler(const char* caption, const char* text, bool yes_no
 
 int main(int argc, char* argv[])
 {
+  Common::CrashHandler::Install();
+
 #ifdef _WIN32
   const HANDLE stdout_handle = ::GetStdHandle(STD_OUTPUT_HANDLE);
   const HANDLE stderr_handle = ::GetStdHandle(STD_ERROR_HANDLE);
@@ -449,7 +453,13 @@ int main(int argc, char* argv[])
 
   int retval;
 
-  if (save_state_path && !game_specified)
+  if (options.is_set("brawlback_controller_settings"))
+  {
+    Settings::Instance().InitDefaultPalette();
+    Settings::Instance().ApplyStyle();
+    retval = RunControllersDialog();
+  }
+  else if (save_state_path && !game_specified)
   {
     ModalMessageBox::critical(
         nullptr, QObject::tr("Error"),
@@ -480,8 +490,8 @@ int main(int argc, char* argv[])
     MainWindow win{Core::System::GetInstance(), std::move(boot),
                    static_cast<const char*>(options.get("movie")),
                    static_cast<const char*>(options.get("brawlback_ticket"))};
-    if (options.is_set("brawlback_controller_settings"))
-      QTimer::singleShot(0, &win, &MainWindow::ShowControllersWindow);
+    if (options.is_set("brawlback_settings"))
+      QTimer::singleShot(0, &win, &MainWindow::ShowSettingsWindow);
 
 #if defined(USE_ANALYTICS) && USE_ANALYTICS
     if (!managed_session && !Config::Get(Config::MAIN_ANALYTICS_PERMISSION_ASKED))

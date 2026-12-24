@@ -5,6 +5,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdarg>
 #include <memory>
 #include <string>
@@ -77,6 +78,9 @@ public:
   bool IsListenerEnabled(LogListener::LISTENER id) const;
 
   void SaveSettings();
+
+  // Like 2026-12-14T10:31:40.123Z.
+  static std::string FormatTimestamp(std::chrono::system_clock::time_point time);
 
 private:
   LogManager();

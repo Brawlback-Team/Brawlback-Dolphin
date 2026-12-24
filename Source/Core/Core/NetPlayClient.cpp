@@ -28,6 +28,7 @@
 #include "Common/FileUtil.h"
 #include "Common/IniFile.h"
 #include "Common/Logging/Log.h"
+#include "Common/Logging/RateLimit.h"
 #include "Common/MsgHandler.h"
 #include "Common/NandPaths.h"
 #include "Common/QoSSession.h"
@@ -765,7 +766,7 @@ void NetPlayClient::OnChunkedDataAbort(sf::Packet& packet)
     return;
   }
 
-  INFO_LOG_FMT(NETPLAY, "Aborting data chunk {}.", cid);
+  NOTICE_LOG_FMT(NETPLAY, "Aborting data chunk {}.", cid);
 
   m_chunked_data_receive_queue.erase(iter);
   m_dialog->HideChunkedProgressDialog();
@@ -1356,7 +1357,7 @@ void NetPlayClient::OnDesyncDetected(sf::Packet& packet)
       player = it->second.name;
   }
 
-  INFO_LOG_FMT(NETPLAY, "Player {} ({}) desynced!", player, pid_to_blame);
+  WARN_LOG_FMT(NETPLAY, "Player {} ({}) desynced at frame {}", player, pid_to_blame, frame);
 
   m_dialog->OnDesync(frame, player);
 }
@@ -2319,6 +2320,7 @@ void NetPlayClient::SendAsync(sf::Packet&& packet, const u8 channel_id)
 void NetPlayClient::ThreadFunc()
 {
   INFO_LOG_FMT(NETPLAY, "NetPlayClient starting.");
+  Common::Log::ErrorStreak enet_errors;
 
   Common::QoSSession qos_session;
   if (Config::Get(Config::NETPLAY_ENABLE_QOS))
@@ -2354,6 +2356,11 @@ void NetPlayClient::ThreadFunc()
       DEBUG_LOG_FMT(NETPLAY, "Processing async queue event done.");
       m_async_queue.Pop();
     }
+    if (net >= 0)
+    {
+      if (const u64 errors = enet_errors.Succeeded())
+        NOTICE_LOG_FMT(NETPLAY, "enet_host_service is working again after {} errors", errors);
+    }
     if (net > 0)
     {
       sf::Packet rpac;
@@ -2371,7 +2378,8 @@ void NetPlayClient::ThreadFunc()
         enet_packet_destroy(netEvent.packet);
         break;
       case ENET_EVENT_TYPE_DISCONNECT:
-        INFO_LOG_FMT(NETPLAY, "enet_host_service: disconnect event");
+        NOTICE_LOG_FMT(NETPLAY, "Disconnected from the host (game running: {})",
+                       m_is_running.IsSet() ? "yes" : "no");
 
         m_dialog->OnConnectionLost();
 
@@ -2395,7 +2403,9 @@ void NetPlayClient::ThreadFunc()
     }
     else
     {
-      ERROR_LOG_FMT(NETPLAY, "enet_host_service error: {}", net);
+      // An error that sticks comes back on every pass, so only its start and end are logged.
+      if (enet_errors.Failed())
+        ERROR_LOG_FMT(NETPLAY, "enet_host_service error: {}", net);
     }
   }
 

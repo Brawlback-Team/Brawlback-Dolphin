@@ -96,6 +96,7 @@ public:
 
   void ShowTriforceWindow();
   void ShowControllersWindow();
+  void ShowSettingsWindow();
 
 signals:
   void ReadOnlyModeChanged(bool read_only);
@@ -176,7 +177,6 @@ private:
   void ShowRenderWidget();
   void HideRenderWidget(bool reinit = true, bool is_exit = false);
 
-  void ShowSettingsWindow();
   void ShowGeneralWindow();
   void ShowAudioWindow();
   void ShowGraphicsWindow();

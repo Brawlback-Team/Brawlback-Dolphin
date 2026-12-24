@@ -102,6 +102,9 @@ std::unique_ptr<optparse::OptionParser> CreateParser(ParserOptions options)
   parser->add_option("--brawlback-controller-settings")
       .action("store_true")
       .help("Open Dolphin directly to the controller settings panel");
+  parser->add_option("--brawlback-settings")
+      .action("store_true")
+      .help("Open Dolphin directly to the settings window");
   parser->add_option("--brawlback-game-path")
       .action("append")
       .metavar("<directory>")
