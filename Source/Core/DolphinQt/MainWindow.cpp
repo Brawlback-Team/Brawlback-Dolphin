@@ -2118,7 +2118,11 @@ void MainWindow::StartManagedNetPlay()
   // is a local session on the player's own save, which stays writable like an ordinary launch.
   Config::SetCurrent(Config::NETPLAY_SAVEDATA_WRITE, mode && *mode == "offline");
   if (gamecube_memory_card_path && !gamecube_memory_card_path->empty())
+  {
+    // Slot A is empty by default, and the card is ignored unless something is plugged in there.
+    Config::SetCurrent(Config::MAIN_SLOT_A, ExpansionInterface::EXIDeviceType::MemoryCard);
     Config::SetCurrent(Config::MAIN_MEMCARD_A_PATH, *gamecube_memory_card_path);
+  }
   if (wii_nand_path && !wii_nand_path->empty())
   {
     Config::SetCurrent(Config::MAIN_FS_PATH, *wii_nand_path);
