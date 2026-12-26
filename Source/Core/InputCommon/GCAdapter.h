@@ -23,6 +23,10 @@ GCPadStatus Input(int chan);
 void Output(int chan, u8 rumble_command);
 bool IsDetected(const char** error_message);
 bool DeviceConnected(int chan);
+
+// The port whose controller has been plugged in the longest, or current_port if they're all empty.
+int FindConnectedPort(int current_port);
+
 void ResetDeviceType(int chan);
 
 // Callable from any thread. Returns 0 when the adapter is not detected.
