@@ -208,9 +208,16 @@ const std::string& BootSessionData::GetBrawlReplayPath() const
   return m_brawl_replay_path;
 }
 
-void BootSessionData::SetBrawlReplay(std::string replay_path)
+const Pad::ReplayBootTiming& BootSessionData::GetBrawlReplayTiming() const
+{
+  return m_brawl_replay_timing;
+}
+
+void BootSessionData::SetBrawlReplay(std::string replay_path,
+                                     const Pad::ReplayBootTiming& timing)
 {
   m_brawl_replay_path = std::move(replay_path);
+  m_brawl_replay_timing = timing;
 }
 
 BootParameters::BootParameters(Parameters&& parameters_, BootSessionData boot_session_data_)

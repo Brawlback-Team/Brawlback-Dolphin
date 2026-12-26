@@ -123,6 +123,10 @@ private:
 // These three are normally called from the Host thread. However, they can be called from any thread
 // that isn't launched by the emulator core.
 bool Init(Core::System& system, std::unique_ptr<BootParameters> boot, const WindowSystemInfo& wsi);
+
+// If the emulation thread gave up before the game started, this is the message for the user. Reading
+// it clears it.
+std::string TakeBootError();
 void Stop(Core::System& system);
 void Shutdown(Core::System& system);
 

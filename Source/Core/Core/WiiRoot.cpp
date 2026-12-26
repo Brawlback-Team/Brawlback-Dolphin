@@ -17,6 +17,7 @@
 #include "Common/FileUtil.h"
 #include "Common/IOFile.h"
 #include "Common/Logging/Log.h"
+#include "Common/MsgHandler.h"
 #include "Common/NandPaths.h"
 #include "Common/StringUtil.h"
 #include "Core/Boot/Boot.h"
@@ -113,13 +114,14 @@ static void RestoreFile(const std::string& path_in_nand)
     DeleteBackupFile(file_name);
 }
 
-static bool CopySave(FS::FileSystem* source, FS::FileSystem* dest, const u64 title_id)
+static WiiSave::CopyResult CopySave(FS::FileSystem* source, FS::FileSystem* dest,
+                                    const u64 title_id)
 {
   dest->CreateFullPath(IOS::PID_KERNEL, IOS::PID_KERNEL, Common::GetTitleDataPath(title_id) + '/',
                        0, {FS::Mode::ReadWrite, FS::Mode::ReadWrite, FS::Mode::ReadWrite});
   const auto source_save = WiiSave::MakeNandStorage(source, title_id);
   const auto dest_save = WiiSave::MakeNandStorage(dest, title_id);
-  return WiiSave::Copy(source_save.get(), dest_save.get()) == WiiSave::CopyResult::Success;
+  return WiiSave::Copy(source_save.get(), dest_save.get());
 }
 
 static bool CopyNandFile(FS::FileSystem* source_fs, const std::string& source_file,
@@ -205,7 +207,7 @@ static void SeedBundledBrawlSave(FS::FileSystem* fs)
 
   const auto bundled_fs =
       std::make_unique<FS::HostFileSystem>(File::GetSysDirectory() + NETPLAY_SAVE_DIR);
-  if (!CopySave(bundled_fs.get(), fs, BRAWL_TITLE_ID))
+  if (CopySave(bundled_fs.get(), fs, BRAWL_TITLE_ID) != WiiSave::CopyResult::Success)
   {
     WARN_LOG_FMT(CORE, "Wii Save Init: could not seed the NAND with the bundled Brawl save");
     return;
@@ -219,7 +221,9 @@ static void SeedBundledBrawlSave(FS::FileSystem* fs)
              Common::GetTitleDataPath(BRAWL_TITLE_ID) + "/filelist.dat");
 }
 
-static void InitializeDeterministicWiiSaves(FS::FileSystem* session_fs,
+// Returns false if there was a save to copy but it couldn't be written to the session. A title that
+// has no save at all is fine, the game makes its own.
+static bool InitializeDeterministicWiiSaves(FS::FileSystem* session_fs,
                                             const BootSessionData& boot_session_data)
 {
   auto& movie = Core::System::GetInstance().GetMovie();
@@ -257,16 +261,25 @@ static void InitializeDeterministicWiiSaves(FS::FileSystem* session_fs,
     const auto bundled_fs = std::make_unique<FS::HostFileSystem>(
         File::GetSysDirectory() + NETPLAY_SAVE_DIR);
     const auto copy_save = [&](u64 title) {
-      if (CopySave(source_fs, session_fs, title))
-        return;
+      const auto result = CopySave(source_fs, session_fs, title);
+      if (result == WiiSave::CopyResult::Success)
+        return true;
+      // The save is there but we couldn't write it. Don't swap in the bundled one behind the
+      // player's back, or boot with half a save.
+      if (result == WiiSave::CopyResult::Error)
+        return false;
+      if (sync_fs)
+        return true;
 
-      if (!sync_fs && CopySave(bundled_fs.get(), session_fs, title))
+      const auto bundled_result = CopySave(bundled_fs.get(), session_fs, title);
+      if (bundled_result == WiiSave::CopyResult::Success)
       {
         INFO_LOG_FMT(CORE,
                      "Wii Save Init: Used bundled deterministic save for {:016x} because the "
                      "configured save is absent or invalid.",
                      title);
       }
+      return bundled_result != WiiSave::CopyResult::Error;
     };
     INFO_LOG_FMT(CORE, "Wii Save Init: Copying from {} to session_fs.",
                  sync_fs ? "sync_fs" : "configured_fs");
@@ -275,14 +288,16 @@ static void InitializeDeterministicWiiSaves(FS::FileSystem* session_fs,
     if (movie.IsMovieActive() && !NetPlay::IsNetPlayRunning())
     {
       INFO_LOG_FMT(CORE, "Wii Save Init: Copying {0:016x}.", title_id);
-      copy_save(title_id);
+      if (!copy_save(title_id))
+        return false;
     }
     else
     {
       for (const u64 title : sync_titles)
       {
         INFO_LOG_FMT(CORE, "Wii Save Init: Copying {0:016x}.", title);
-        copy_save(title);
+        if (!copy_save(title))
+          return false;
       }
     }
 
@@ -307,6 +322,7 @@ static void InitializeDeterministicWiiSaves(FS::FileSystem* session_fs,
       File::Copy(netplay_redirect_folder, s_temp_redirect_root);
     }
   }
+  return true;
 }
 
 static void MoveToBackupIfExists(const std::string& path)
@@ -327,7 +343,7 @@ static void MoveToBackupIfExists(const std::string& path)
   }
 }
 
-static void StageBrawlReplay(const std::string& replay_file,
+static bool StageBrawlReplay(const std::string& replay_file,
                              const std::shared_ptr<FS::FileSystem>& fs)
 {
   NOTICE_LOG_FMT(IOS_FS, "Staging Brawl replay {} in the temporary NAND", replay_file);
@@ -341,7 +357,7 @@ static void StageBrawlReplay(const std::string& replay_file,
   if (read_result != IOS::HLE::NWC24::WC24_OK)
   {
     ERROR_LOG_FMT(IOS_FS, "Could not inspect the temporary Brawl replay directory");
-    return;
+    return false;
   }
   for (const auto& existing : existing_replays)
   {
@@ -350,7 +366,7 @@ static void StageBrawlReplay(const std::string& replay_file,
         IOS::HLE::NWC24::WC24_OK)
     {
       ERROR_LOG_FMT(IOS_FS, "Could not remove existing temporary Brawl replay {}", existing_path);
-      return;
+      return false;
     }
   }
   NOTICE_LOG_FMT(IOS_FS, "Cleared {} existing replay file(s) from the temporary Brawl VFF",
@@ -361,14 +377,14 @@ static void StageBrawlReplay(const std::string& replay_file,
   if (!source.IsOpen())
   {
     ERROR_LOG_FMT(IOS_FS, "Could not open Brawl replay {}", replay_file);
-    return;
+    return false;
   }
 
   replay_bytes.resize(static_cast<size_t>(source.GetSize()));
   if (!source.ReadBytes(replay_bytes.data(), replay_bytes.size()))
   {
     ERROR_LOG_FMT(IOS_FS, "Could not read Brawl replay {}", replay_file);
-    return;
+    return false;
   }
 
   std::string replay_name = std::filesystem::path(replay_file).filename().string();
@@ -379,9 +395,12 @@ static void StageBrawlReplay(const std::string& replay_file,
   const auto result = IOS::HLE::NWC24::WriteToVFF(std::string(BRAWL_REPLAY_VFF), replay_name, fs,
                                                   replay_bytes);
   if (result != IOS::HLE::NWC24::WC24_OK)
+  {
     ERROR_LOG_FMT(IOS_FS, "Could not insert replay {} into the temporary NAND", replay_file);
-  else
-    INFO_LOG_FMT(IOS_FS, "Inserted replay {} into temporary NAND as {}", replay_file, replay_name);
+    return false;
+  }
+  INFO_LOG_FMT(IOS_FS, "Inserted replay {} into temporary NAND as {}", replay_file, replay_name);
+  return true;
 }
 
 void InitializeWiiRoot(bool use_temporary, const BootSessionData* boot_session_data)
@@ -575,7 +594,7 @@ static bool CopySysmenuFilesToFS(FS::FileSystem* fs, const std::string& host_sou
   return true;
 }
 
-void InitializeWiiFileSystemContents(
+std::expected<void, std::string> InitializeWiiFileSystemContents(
     std::optional<DiscIO::Riivolution::SavegameRedirect> save_redirect,
     const BootSessionData& boot_session_data)
 {
@@ -597,14 +616,23 @@ void InitializeWiiFileSystemContents(
       sysconf.Save();
     }
 
-    InitializeDeterministicWiiSaves(fs.get(), boot_session_data);
+    if (!InitializeDeterministicWiiSaves(fs.get(), boot_session_data))
+    {
+      return std::unexpected(Common::GetStringT(
+          "Dolphin couldn't copy the save into this session. Another program may be using its files. "
+          "Try again."));
+    }
     // Save initialization can replace Brawl's collect.vff. Stage the selected replay only after
     // the configured save and controller profiles have reached their final session-NAND state.
     const std::string replay_file = !boot_session_data.GetBrawlReplayPath().empty() ?
                                         boot_session_data.GetBrawlReplayPath() :
                                         Config::Get(Config::MAIN_REPLAY_PLAYBACK_FILE);
-    if (!replay_file.empty())
-      StageBrawlReplay(replay_file, fs);
+    if (!replay_file.empty() && !StageBrawlReplay(replay_file, fs))
+    {
+      return std::unexpected(Common::GetStringT(
+          "Dolphin couldn't load this replay into the game. Another program may be using its files. "
+          "Try again."));
+    }
 
     if (boot_session_data.IsNetplayReplay() || Rollback::IsNetplayReplayPlaying() ||
         Rollback::IsNetplayReplayInputActive())
@@ -659,6 +687,7 @@ void InitializeWiiFileSystemContents(
         std::move(source_path), std::move(save_redirect->m_target_path)});
     fs->SetNandRedirects(s_nand_redirects);
   }
+  return {};
 }
 
 void CleanUpWiiFileSystemContents(const BootSessionData& boot_session_data)

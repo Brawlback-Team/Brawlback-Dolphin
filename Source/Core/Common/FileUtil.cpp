@@ -3,6 +3,8 @@
 
 #include "Common/FileUtil.h"
 
+#include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -13,6 +15,7 @@
 #include <stack>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <vector>
 
 #include "Common/CommonFuncs.h"
@@ -309,13 +312,35 @@ bool RenameSync(const std::string& srcFilename, const std::string& destFilename)
   // commit over the previous file, so use the native replace operation and flush the rename.
   const std::wstring src = UTF8ToWString(srcFilename);
   const std::wstring dest = UTF8ToWString(destFilename);
-  if (!MoveFileExW(src.c_str(), dest.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+  // Antivirus and search indexing like to open files we just wrote, and Windows won't replace a
+  // file while they have it open. They let go quickly, so keep trying for about half a second.
+  constexpr int MAX_ATTEMPTS = 10;
+  auto delay = std::chrono::milliseconds(5);
+  DWORD last_error = ERROR_SUCCESS;
+  for (int attempt = 1; attempt <= MAX_ATTEMPTS; ++attempt)
   {
-    const std::error_code error(static_cast<int>(GetLastError()), std::system_category());
-    ERROR_LOG_FMT(COMMON, "{} failed: {} --> {}: {}", __func__, srcFilename, destFilename,
-                  error.message());
-    return false;
+    if (MoveFileExW(src.c_str(), dest.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    {
+      if (attempt > 1)
+      {
+        WARN_LOG_FMT(COMMON, "{}: replaced {} after {} attempts, something else had it open",
+                     __func__, destFilename, attempt);
+      }
+      return true;
+    }
+    last_error = GetLastError();
+    if (attempt == MAX_ATTEMPTS ||
+        (last_error != ERROR_ACCESS_DENIED && last_error != ERROR_SHARING_VIOLATION))
+    {
+      break;
+    }
+    std::this_thread::sleep_for(delay);
+    delay = std::min(delay * 2, std::chrono::milliseconds(100));
   }
+  const std::error_code error(static_cast<int>(last_error), std::system_category());
+  ERROR_LOG_FMT(COMMON, "{} failed: {} --> {}: {}", __func__, srcFilename, destFilename,
+                error.message());
+  return false;
 #else
   if (!Rename(srcFilename, destFilename))
     return false;
@@ -326,8 +351,8 @@ bool RenameSync(const std::string& srcFilename, const std::string& destFilename)
   path = strdup(destFilename.c_str());
   FSyncPath(dirname(path));
   free(path);
-#endif
   return true;
+#endif
 }
 
 bool CopyRegularFile(std::string_view source_path, std::string_view destination_path)

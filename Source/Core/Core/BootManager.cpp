@@ -55,7 +55,10 @@ std::expected<void, std::string> BootCore(Core::System& system,
   if (!boot)
     return std::unexpected(std::string{});
 
-  Pad::SetReplayBootInputEnabled(!boot->boot_session_data.GetBrawlReplayPath().empty());
+  if (boot->boot_session_data.GetBrawlReplayPath().empty())
+    Pad::StopReplayBootInput();
+  else
+    Pad::StartReplayBootInput(boot->boot_session_data.GetBrawlReplayTiming());
 
   SConfig& StartUp = SConfig::GetInstance();
 
@@ -105,7 +108,7 @@ std::expected<void, std::string> BootCore(Core::System& system,
           "Configure a valid SD card image in Config -> Wii, or disable \"Insert SD Card\".",
           sd_card_path);
       ERROR_LOG_FMT(BOOT, "{}", error);
-      Pad::SetReplayBootInputEnabled(false);
+      Pad::StopReplayBootInput();
       Config::RemoveLayer(Config::LayerType::Netplay);
       Config::RemoveLayer(Config::LayerType::GlobalGame);
       Config::RemoveLayer(Config::LayerType::LocalGame);
@@ -238,7 +241,7 @@ std::expected<void, std::string> BootCore(Core::System& system,
 
 void RestoreConfig()
 {
-  Pad::SetReplayBootInputEnabled(false);
+  Pad::StopReplayBootInput();
   Core::ShutdownWiiRoot();
 
   if (Core::WiiRootIsTemporary())

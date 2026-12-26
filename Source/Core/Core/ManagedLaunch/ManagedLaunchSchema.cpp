@@ -13,6 +13,8 @@
 #include <unordered_set>
 #include <utility>
 
+#include "Core/HW/GCPad.h"
+
 namespace Core::ManagedLaunch
 {
 namespace
@@ -212,6 +214,8 @@ ValidationResult ValidateTicket(const picojson::value& root)
                                                               "replay_output_path",
                                                               "replay_input_path",
                                                               "replay_path",
+                                                              "replay_z_press_frame",
+                                                              "replay_z_release_frame",
                                                               "stress_test",
                                                               "simulate_remote_p2",
                                                               "native_stress",
@@ -390,6 +394,22 @@ ValidationResult ValidateTicket(const picojson::value& root)
     {
       return Invalid("Replay controller tag and profile must be supplied together");
     }
+    // Both are optional. Without them, Dolphin uses its own timing for the replay menu.
+    const Pad::ReplayBootTiming default_timing;
+    double z_press_frame = static_cast<double>(default_timing.z_press_frame);
+    double z_release_frame = static_cast<double>(default_timing.z_release_frame);
+    for (const auto& [name, frame] : {std::pair{"replay_z_press_frame", &z_press_frame},
+                                      std::pair{"replay_z_release_frame", &z_release_frame}})
+    {
+      const auto it = ticket.find(name);
+      if (it == ticket.end())
+        continue;
+      if (!IsInteger(it->second, 0, static_cast<double>(Pad::ReplayBootTiming::MAX_FRAME)))
+        return Invalid("Field '" + std::string{name} + "' is not a valid integer");
+      *frame = it->second.get<double>();
+    }
+    if (z_press_frame >= z_release_frame)
+      return Invalid("The replay must press Z before it lets go of it");
   }
   else
   {

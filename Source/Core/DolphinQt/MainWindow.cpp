@@ -454,7 +454,14 @@ void MainWindow::InitCoreCallbacks()
 {
   connect(&Settings::Instance(), &Settings::EmulationStateChanged, this, [this](Core::State state) {
     if (state == Core::State::Uninitialized)
+    {
+      const std::string boot_error = Core::TakeBootError();
+      if (!boot_error.empty() && m_managed_session)
+        FailManagedSession(boot_error);
       OnStopComplete();
+      if (!boot_error.empty() && !m_managed_session)
+        ModalMessageBox::critical(this, tr("Error"), QString::fromStdString(boot_error));
+    }
 
     if (state == Core::State::Running && m_managed_session && !m_managed_session->started_reported)
     {
@@ -1134,7 +1141,7 @@ void MainWindow::OnStopComplete()
   {
     if (m_assembler_widget->ApplicationCloseRequest())
     {
-      QGuiApplication::exit(0);
+      QGuiApplication::exit(m_managed_session && m_managed_session->failure_reported ? 1 : 0);
     }
     else
     {
@@ -2502,22 +2509,8 @@ void MainWindow::StartManagedNetPlay()
         FailManagedSession("The configured replay launcher is missing");
         return;
       }
+      // The client's game config picks the launcher, so boot exactly what the ticket says.
       launch_path = *custom_game_path;
-      if (*game == "project-plus")
-      {
-        launch_path =
-            File::GetUserPath(D_USER_IDX) + "Launcher" DIR_SEP "Project+ Offline Launcher.dol";
-      }
-      else if (*game == "brawl")
-      {
-        launch_path =
-            File::GetUserPath(D_USER_IDX) + "Launcher" DIR_SEP "vBrawl Netplay Launcher.dol";
-      }
-      if (!File::Exists(launch_path))
-      {
-        FailManagedSession("The configured replay launcher is missing");
-        return;
-      }
       if (custom_sd_card_path && !custom_sd_card_path->empty())
       {
         if (!File::Exists(*custom_sd_card_path))
@@ -2572,7 +2565,16 @@ void MainWindow::StartManagedNetPlay()
                      static_cast<int>(replay_si_device));
     }
     auto boot_session_data = std::make_unique<BootSessionData>();
-    boot_session_data->SetBrawlReplay(*replay_path);
+    Pad::ReplayBootTiming replay_timing;
+    for (const auto& [name, frame] :
+         {std::pair{"replay_z_press_frame", &replay_timing.z_press_frame},
+          std::pair{"replay_z_release_frame", &replay_timing.z_release_frame}})
+    {
+      const auto it = ticket.find(name);
+      if (it != ticket.end() && it->second.is<double>())
+        *frame = static_cast<u64>(it->second.get<double>());
+    }
+    boot_session_data->SetBrawlReplay(*replay_path, replay_timing);
     std::vector<Rollback::BrawlControllerProfile> replay_profiles;
     if (replay_controller_tag && replay_controller_profile && !replay_controller_tag->empty())
     {

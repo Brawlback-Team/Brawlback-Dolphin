@@ -21,7 +21,8 @@ namespace Pad
 {
 static InputConfig s_config("GCPadNew", _trans("Pad"), "GCPad", "Pad");
 static std::atomic_bool s_replay_boot_input_enabled{false};
-static constexpr u64 REPLAY_MENU_A_TARGET_FRAME = 60 * 12;
+static std::atomic<u64> s_replay_z_press_frame{0};
+static std::atomic<u64> s_replay_z_release_frame{0};
 static constexpr u64 REPLAY_MENU_A_FRAME_UNSET = std::numeric_limits<u64>::max();
 static std::atomic<u64> s_replay_menu_a_frame{REPLAY_MENU_A_FRAME_UNSET};
 InputConfig* GetConfig()
@@ -72,11 +73,20 @@ GCPadStatus GetStatus(int pad_num)
   return status;
 }
 
-void SetReplayBootInputEnabled(bool enabled)
+void StartReplayBootInput(const ReplayBootTiming& timing)
+{
+  s_replay_z_press_frame.store(timing.z_press_frame, std::memory_order_release);
+  s_replay_z_release_frame.store(timing.z_release_frame, std::memory_order_release);
+  s_replay_menu_a_frame.store(REPLAY_MENU_A_FRAME_UNSET, std::memory_order_release);
+  s_replay_boot_input_enabled.store(true, std::memory_order_release);
+  Core::SetReplayBootFastForwardActive(true);
+}
+
+void StopReplayBootInput()
 {
   s_replay_menu_a_frame.store(REPLAY_MENU_A_FRAME_UNSET, std::memory_order_release);
-  s_replay_boot_input_enabled.store(enabled, std::memory_order_release);
-  Core::SetReplayBootFastForwardActive(enabled);
+  s_replay_boot_input_enabled.store(false, std::memory_order_release);
+  Core::SetReplayBootFastForwardActive(false);
 }
 
 void ApplyReplayBootInput(int pad_num, GCPadStatus* status)
@@ -87,7 +97,8 @@ void ApplyReplayBootInput(int pad_num, GCPadStatus* status)
   auto& system = Core::System::GetInstance();
   const u64 frame = system.GetMovie().GetCurrentFrame();
   u64 a_frame = s_replay_menu_a_frame.load(std::memory_order_acquire);
-  if (frame >= REPLAY_MENU_A_TARGET_FRAME && a_frame == REPLAY_MENU_A_FRAME_UNSET)
+  if (frame >= s_replay_z_release_frame.load(std::memory_order_acquire) &&
+      a_frame == REPLAY_MENU_A_FRAME_UNSET)
   {
     s_replay_menu_a_frame.compare_exchange_strong(a_frame, frame, std::memory_order_acq_rel);
     a_frame = s_replay_menu_a_frame.load(std::memory_order_acquire);
@@ -100,9 +111,16 @@ void ApplyReplayBootInput(int pad_num, GCPadStatus* status)
     system.GetCoreTiming().ResetThrottleToNow();
   }
 
+  // The GameCube adapter flags a port with nothing plugged into it as an error, and the game ignores
+  // every button on a pad with that flag. Start from a clean pad so Z and A still get through.
+  if (!status->isConnected || (status->button & PAD_ERR_STATUS) != 0)
+    *status = {};
+
   // Keep the user's live P1 input available while adding the replay-menu startup sequence.
-  status->isConnected = true;
-  status->button |= pressing_a ? PAD_BUTTON_A : PAD_TRIGGER_Z;
+  if (pressing_a)
+    status->button |= PAD_BUTTON_A;
+  else if (frame >= s_replay_z_press_frame.load(std::memory_order_acquire))
+    status->button |= PAD_TRIGGER_Z;
 }
 
 bool IsReplayBootInputActive(int pad_num)
@@ -113,7 +131,8 @@ bool IsReplayBootInputActive(int pad_num)
   auto& system = Core::System::GetInstance();
   const u64 frame = system.GetMovie().GetCurrentFrame();
   const u64 a_frame = s_replay_menu_a_frame.load(std::memory_order_acquire);
-  return frame < REPLAY_MENU_A_TARGET_FRAME || a_frame == REPLAY_MENU_A_FRAME_UNSET ||
+  return frame < s_replay_z_release_frame.load(std::memory_order_acquire) ||
+         a_frame == REPLAY_MENU_A_FRAME_UNSET ||
          frame <= a_frame;
 }
 

@@ -3,7 +3,9 @@
 
 #pragma once
 
+#include <expected>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "DiscIO/RiivolutionPatcher.h"
@@ -32,8 +34,9 @@ bool WiiRootIsTemporary();
 void BackupWiiSettings();
 void RestoreWiiSettings(RestoreReason reason);
 
-// Initialize or clean up the filesystem contents.
-void InitializeWiiFileSystemContents(
+// Initialize or clean up the filesystem contents. If a save or replay couldn't be copied in, this
+// returns a message for the user, and the game shouldn't be started.
+std::expected<void, std::string> InitializeWiiFileSystemContents(
     std::optional<DiscIO::Riivolution::SavegameRedirect> save_redirect,
     const BootSessionData& boot_session_data);
 void CleanUpWiiFileSystemContents(const BootSessionData& boot_session_data);

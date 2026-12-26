@@ -3,6 +3,7 @@
 
 #include "Core/ManagedLaunch/ManagedLaunchSchema.h"
 
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -193,6 +194,29 @@ TEST(ManagedLaunchSchema, ReplayControllerTagAndProfileMustBePaired)
   picojson::value replay = Parse(VALID_REPLAY_TICKET);
   replay.get<picojson::object>()["controller_tag"] = picojson::value{std::string{"P1"}};
   EXPECT_FALSE(ValidateTicket(replay));
+}
+
+TEST(ManagedLaunchSchema, ReplayZTimingIsOptionalAndHasToMakeSense)
+{
+  const auto with_frames = [](std::optional<double> press, std::optional<double> release) {
+    picojson::value replay = Parse(VALID_REPLAY_TICKET);
+    auto& ticket = replay.get<picojson::object>();
+    ticket["mode"] = picojson::value{std::string{"replay"}};
+    if (press)
+      ticket["replay_z_press_frame"] = picojson::value{*press};
+    if (release)
+      ticket["replay_z_release_frame"] = picojson::value{*release};
+    return ValidateTicket(replay).valid;
+  };
+  EXPECT_TRUE(with_frames({}, {}));
+  EXPECT_TRUE(with_frames(60, 2400));
+  EXPECT_TRUE(with_frames({}, 2400));
+  EXPECT_FALSE(with_frames(2400, 2400));
+  // Without a release frame, Dolphin lets go at 720.
+  EXPECT_FALSE(with_frames(720, {}));
+  EXPECT_FALSE(with_frames(-1, 2400));
+  EXPECT_FALSE(with_frames(0, 2400.5));
+  EXPECT_FALSE(with_frames(0, 1e9));
 }
 
 TEST(ManagedLaunchSchema, AcceptsOfflineTicketAndRequiresPairedControllerProfile)

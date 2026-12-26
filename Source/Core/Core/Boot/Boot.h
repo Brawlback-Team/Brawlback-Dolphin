@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "Common/CommonTypes.h"
+#include "Core/HW/GCPad.h"
 #include "Core/IOS/IOSC.h"
 #include "DiscIO/Blob.h"
 #include "DiscIO/Enums.h"
@@ -100,7 +101,8 @@ public:
   void SetNetplayReplay(bool netplay_replay);
 
   const std::string& GetBrawlReplayPath() const;
-  void SetBrawlReplay(std::string replay_path);
+  const Pad::ReplayBootTiming& GetBrawlReplayTiming() const;
+  void SetBrawlReplay(std::string replay_path, const Pad::ReplayBootTiming& timing);
 
 private:
   std::optional<std::string> m_savestate_path;
@@ -115,6 +117,7 @@ private:
   std::vector<Rollback::BrawlControllerProfile> m_brawl_controller_profiles;
   bool m_netplay_replay = false;
   std::string m_brawl_replay_path;
+  Pad::ReplayBootTiming m_brawl_replay_timing;
 };
 
 struct BootParameters

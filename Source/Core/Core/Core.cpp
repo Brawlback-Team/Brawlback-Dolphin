@@ -97,6 +97,9 @@ namespace Core
 {
 static bool s_wants_determinism;
 
+static std::mutex s_boot_error_lock;
+static std::string s_boot_error;
+
 // Declarations and definitions
 static std::thread s_emu_thread;
 static Common::HookableEvent<Core::State> s_state_changed_event;
@@ -558,6 +561,12 @@ static void FifoPlayerThread(Core::System& system, const std::optional<std::stri
   return ReturnType{};
 }
 
+std::string TakeBootError()
+{
+  std::lock_guard lock(s_boot_error_lock);
+  return std::exchange(s_boot_error, {});
+}
+
 // Initialize and create emulation thread
 // Call browser: Init():s_emu_thread().
 // See the BootManager.cpp file description for a complete call schedule.
@@ -688,9 +697,27 @@ static void EmuThread(Core::System& system, std::unique_ptr<BootParameters> boot
     NOTICE_LOG_FMT(CORE, "Shutdown lifecycle: Wii sync cleanup completed");
   }};
   if (system.IsWii())
-    Core::InitializeWiiFileSystemContents(savegame_redirect, boot_session_data);
+  {
+    const auto wiifs_result =
+        Core::InitializeWiiFileSystemContents(savegame_redirect, boot_session_data);
+    if (!wiifs_result)
+    {
+      ERROR_LOG_FMT(CORE, "Not starting the game: {}", wiifs_result.error());
+      {
+        std::lock_guard lock(s_boot_error_lock);
+        s_boot_error = wiifs_result.error();
+      }
+      // The normal cleanup can copy this session's save over the player's own. This one is
+      // incomplete, so skip that part.
+      wiifs_guard.Dismiss();
+      boot_session_data.InvokeWiiSyncCleanup();
+      return;
+    }
+  }
   else
+  {
     wiifs_guard.Dismiss();
+  }
 
   // This adds the SyncGPU handler to CoreTiming, so now CoreTiming::Advance might block.
   system.GetFifo().Prepare();

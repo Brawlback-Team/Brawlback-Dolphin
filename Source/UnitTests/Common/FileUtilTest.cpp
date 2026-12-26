@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <latch>
 #include <thread>
 
@@ -11,6 +12,12 @@
 #include "Common/BitUtils.h"
 #include "Common/DirectIOFile.h"
 #include "Common/FileUtil.h"
+
+#ifdef _WIN32
+#include <windows.h>
+
+#include "Common/StringUtil.h"
+#endif
 
 class FileUtilTest : public testing::Test
 {
@@ -167,6 +174,41 @@ TEST_F(FileUtilTest, RenameSyncReplacesExistingFile)
   ASSERT_TRUE(File::ReadFileToString(m_file_path, contents));
   EXPECT_EQ(contents, "new");
 }
+
+#ifdef _WIN32
+TEST_F(FileUtilTest, RenameSyncWaitsForAnotherProgramToCloseTheFile)
+{
+  const std::string source = m_parent_directory + "/replacement.tmp";
+  ASSERT_TRUE(File::WriteStringToFile(m_file_path, "old"));
+  ASSERT_TRUE(File::WriteStringToFile(source, "new"));
+
+  // Without FILE_SHARE_DELETE, Windows won't let anyone replace the file while this is open.
+  const auto open_file = [this] {
+    return CreateFileW(UTF8ToWString(m_file_path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                       OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  };
+
+  // If it never gets closed we give up, and both files are left alone.
+  HANDLE handle = open_file();
+  ASSERT_NE(handle, INVALID_HANDLE_VALUE);
+  EXPECT_FALSE(File::RenameSync(source, m_file_path));
+  EXPECT_TRUE(File::Exists(source));
+  CloseHandle(handle);
+
+  handle = open_file();
+  ASSERT_NE(handle, INVALID_HANDLE_VALUE);
+  std::thread other_program([handle] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CloseHandle(handle);
+  });
+  EXPECT_TRUE(File::RenameSync(source, m_file_path));
+  other_program.join();
+
+  std::string contents;
+  ASSERT_TRUE(File::ReadFileToString(m_file_path, contents));
+  EXPECT_EQ(contents, "new");
+}
+#endif
 
 TEST_F(FileUtilTest, DirectIOFile)
 {
