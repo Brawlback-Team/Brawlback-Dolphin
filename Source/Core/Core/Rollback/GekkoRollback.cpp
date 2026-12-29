@@ -154,10 +154,14 @@ constexpr u8 NETPLAY_REPLAY_HAS_MEM1_PAGE_HASHES = 1;
 constexpr u8 NETPLAY_REPLAY_HAS_SYSCONF = 2;
 constexpr u8 NETPLAY_REPLAY_HAS_BRAWL_CONTROLLER_PROFILES = 4;
 constexpr u8 NETPLAY_REPLAY_CPU_THREAD = 8;
-constexpr u8 NETPLAY_REPLAY_KNOWN_FLAGS = NETPLAY_REPLAY_HAS_MEM1_PAGE_HASHES |
-                                          NETPLAY_REPLAY_HAS_SYSCONF |
-                                          NETPLAY_REPLAY_HAS_BRAWL_CONTROLLER_PROFILES |
-                                          NETPLAY_REPLAY_CPU_THREAD;
+// Set when the replay's frames start after the disc loader. Older replays also counted the frame
+// boundaries that happened while the loader was running, so we have to count them the same way when
+// playing those back.
+constexpr u8 NETPLAY_REPLAY_SKIPS_DISC_LOADER = 16;
+constexpr u8 NETPLAY_REPLAY_KNOWN_FLAGS =
+    NETPLAY_REPLAY_HAS_MEM1_PAGE_HASHES | NETPLAY_REPLAY_HAS_SYSCONF |
+    NETPLAY_REPLAY_HAS_BRAWL_CONTROLLER_PROFILES | NETPLAY_REPLAY_CPU_THREAD |
+    NETPLAY_REPLAY_SKIPS_DISC_LOADER;
 constexpr u8 NETPLAY_REPLAY_MEM1_PAGE_SHIFT = 12;
 constexpr std::size_t NETPLAY_REPLAY_MEM1_PAGE_SIZE = std::size_t{1}
                                                       << NETPLAY_REPLAY_MEM1_PAGE_SHIFT;
@@ -641,6 +645,8 @@ struct GekkoManager
   bool video_diagnostic_dumped = false;
   FrameBoundary frame_boundary = FrameBoundary::VIPreSIPoll;
   std::atomic<bool> vi_boundary_pending{false};
+  std::atomic<bool> disc_loader_running{false};
+  std::atomic<bool> count_disc_loader_boundaries{false};
   std::atomic<bool> precise_vi_tail{false};
   std::atomic<bool> precise_vi_guard_requested{false};
   bool late_vi_guard = false;
@@ -2192,6 +2198,8 @@ bool SaveNetplayReplay(const std::string& path)
   }
   if (g_manager.netplay_replay_cpu_thread)
     header.reserved[0] |= NETPLAY_REPLAY_CPU_THREAD;
+  if (!g_manager.count_disc_loader_boundaries.load(std::memory_order_relaxed))
+    header.reserved[0] |= NETPLAY_REPLAY_SKIPS_DISC_LOADER;
 
   if (!file.WriteArray(&header, 1))
     return false;
@@ -2390,6 +2398,8 @@ bool InstallNetplayReplay(ParsedNetplayReplay replay)
   g_manager.netplay_replay_brawl_controller_profiles = std::move(replay.brawl_controller_profiles);
   g_manager.netplay_replay_cpu_thread =
       header.version < 5 || (header.reserved[0] & NETPLAY_REPLAY_CPU_THREAD) != 0;
+  g_manager.count_disc_loader_boundaries.store(
+      (header.reserved[0] & NETPLAY_REPLAY_SKIPS_DISC_LOADER) == 0, std::memory_order_relaxed);
   g_manager.netplay_replay_controller_types.clear();
   if (!g_manager.netplay_replay_playback_frames.empty())
   {
@@ -2608,6 +2618,9 @@ static bool StartGekkoSessionImpl(const std::string& game_name, u32 session_id, 
   std::vector<std::pair<s32, std::vector<u8>>> replay_expected_inputs;
   u64 replay_input_initial_rtc = 0;
   std::vector<u8> replay_input_sysconf;
+  // Replay playback already set this from the file it loaded.
+  if (!replay_playback)
+    g_manager.count_disc_loader_boundaries.store(false, std::memory_order_relaxed);
   if (!replay_playback && !options.replay_input_path.empty())
   {
     ParsedNetplayReplay replay{};
@@ -2624,6 +2637,9 @@ static bool StartGekkoSessionImpl(const std::string& game_name, u32 session_id, 
     replay_expected_inputs.reserve(replay.frames.size());
     replay_input_initial_rtc = replay.header.initial_rtc;
     replay_input_sysconf = replay.sysconf;
+    g_manager.count_disc_loader_boundaries.store(
+        (replay.header.reserved[0] & NETPLAY_REPLAY_SKIPS_DISC_LOADER) == 0,
+        std::memory_order_relaxed);
     s32 source_frame = replay.header.first_frame;
     s32 logical_frame = 0;
     for (const auto& [frame, inputs] : replay.frames)
@@ -5361,8 +5377,18 @@ void SignalVIBoundary(FrameBoundary boundary)
   if (g_manager.active.load(std::memory_order_acquire) && g_manager.frame_boundary == boundary)
   {
     g_manager.precise_vi_tail.store(false, std::memory_order_release);
+    if (g_manager.disc_loader_running.load(std::memory_order_relaxed) &&
+        !g_manager.count_disc_loader_boundaries.load(std::memory_order_relaxed))
+    {
+      return;
+    }
     g_manager.vi_boundary_pending.store(true, std::memory_order_release);
   }
+}
+
+void SetDiscLoaderRunning(bool running)
+{
+  g_manager.disc_loader_running.store(running, std::memory_order_relaxed);
 }
 
 bool IsVIBoundaryPending()

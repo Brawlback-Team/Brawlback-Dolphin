@@ -101,6 +101,10 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard);
 // VI callbacks latch a candidate boundary. CPU dispatchers run it only after CoreTiming::Advance
 // has returned, so a rollback load never replaces timing state beneath an active Advance call.
 void SignalVIBoundary(FrameBoundary boundary);
+// Dolphin runs the disc's loader from inside its own boot code, so a snapshot taken there can't be
+// resumed after a rollback. Boot sets this while the loader runs, and we ignore frame boundaries
+// until it's done.
+void SetDiscLoaderRunning(bool running);
 bool IsVIBoundaryPending();
 void RunPendingVIBoundary(Core::System& system);
 
