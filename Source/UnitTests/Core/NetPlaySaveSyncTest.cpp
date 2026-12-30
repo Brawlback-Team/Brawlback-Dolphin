@@ -14,6 +14,7 @@
 
 #include "Common/Config/Config.h"
 #include "Common/FileUtil.h"
+#include "Common/StringUtil.h"
 #include "Core/Boot/Boot.h"
 #include "Core/Config/MainSettings.h"
 #include "Core/Config/NetplaySettings.h"
@@ -21,6 +22,7 @@
 #include "Core/NetPlayClient.h"
 #include "Core/NetPlayServer.h"
 #include "Core/SyncIdentifier.h"
+#include "DiscIO/Enums.h"
 #include "UICommon/GameFile.h"
 #include "UICommon/UICommon.h"
 
@@ -135,7 +137,62 @@ protected:
 
   std::string m_user_directory;
 };
+
+class MemoryCardPathTest : public testing::Test
+{
+protected:
+  MemoryCardPathTest() : m_user_directory(File::CreateTempDir())
+  {
+    UICommon::SetUserDirectory(m_user_directory);
+    UICommon::Init();
+  }
+  ~MemoryCardPathTest() override
+  {
+    UICommon::Shutdown();
+    File::DeleteDirRecursively(m_user_directory);
+  }
+
+  // Sets the card up the way a managed launch does, and returns the file name a disc would load.
+  std::string LoadedCard(const std::string& name, DiscIO::Region region)
+  {
+    const std::string path = m_user_directory + "/" + name;
+    Config::SetCurrent(Config::MAIN_MEMCARD_A_PATH, path);
+    Config::SetCurrent(Config::MAIN_MEMCARD_A_PATH_OVERRIDE, path);
+    return PathToFileName(Config::GetMemcardPath(ExpansionInterface::Slot::A, region));
+  }
+  void MakeCard(const std::string& name)
+  {
+    ASSERT_TRUE(File::WriteStringToFile(m_user_directory + "/" + name, "card"));
+  }
+
+  std::string m_user_directory;
+};
 }  // namespace
+
+TEST_F(MemoryCardPathTest, UsesTheNamedCardWhenItExists)
+{
+  MakeCard("card.raw");
+  MakeCard("card.USA.raw");
+  MakeCard("card.JPN.raw");
+  EXPECT_EQ(LoadedCard("card.raw", DiscIO::Region::NTSC_U), "card.raw");
+  EXPECT_EQ(LoadedCard("card.USA.raw", DiscIO::Region::NTSC_U), "card.USA.raw");
+  EXPECT_EQ(LoadedCard("card.JPN.raw", DiscIO::Region::NTSC_J), "card.JPN.raw");
+}
+
+TEST_F(MemoryCardPathTest, LooksForTheRegionWhenTheNamedCardIsMissing)
+{
+  EXPECT_EQ(LoadedCard("card.raw", DiscIO::Region::NTSC_U), "card.USA.raw");
+  EXPECT_EQ(LoadedCard("card.USA.raw", DiscIO::Region::NTSC_J), "card.JAP.raw");
+}
+
+TEST_F(MemoryCardPathTest, LeavesOrdinaryDolphinCardsAlone)
+{
+  MakeCard("card.raw");
+  Config::SetCurrent(Config::MAIN_MEMCARD_A_PATH, m_user_directory + "/card.raw");
+  EXPECT_EQ(
+      PathToFileName(Config::GetMemcardPath(ExpansionInterface::Slot::A, DiscIO::Region::NTSC_U)),
+      "card.USA.raw");
+}
 
 TEST_P(NetPlaySaveSyncTest, GuestStartsGameCubeGameWithMemoryCard)
 {

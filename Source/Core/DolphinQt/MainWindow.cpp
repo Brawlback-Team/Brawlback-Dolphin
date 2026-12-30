@@ -2122,6 +2122,7 @@ void MainWindow::StartManagedNetPlay()
     // Slot A is empty by default, and the card is ignored unless something is plugged in there.
     Config::SetCurrent(Config::MAIN_SLOT_A, ExpansionInterface::EXIDeviceType::MemoryCard);
     Config::SetCurrent(Config::MAIN_MEMCARD_A_PATH, *gamecube_memory_card_path);
+    Config::SetCurrent(Config::MAIN_MEMCARD_A_PATH_OVERRIDE, *gamecube_memory_card_path);
   }
   if (wii_nand_path && !wii_nand_path->empty())
   {

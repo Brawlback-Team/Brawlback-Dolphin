@@ -83,6 +83,7 @@ extern const Info<bool> MAIN_AUDIO_FILL_GAPS;
 extern const Info<bool> MAIN_AUDIO_PRESERVE_PITCH;
 extern const Info<std::string> MAIN_MEMCARD_A_PATH;
 extern const Info<std::string> MAIN_MEMCARD_B_PATH;
+extern const Info<std::string> MAIN_MEMCARD_A_PATH_OVERRIDE;
 const Info<std::string>& GetInfoForMemcardPath(ExpansionInterface::Slot slot);
 extern const Info<std::string> MAIN_AGP_CART_A_PATH;
 extern const Info<std::string> MAIN_AGP_CART_B_PATH;

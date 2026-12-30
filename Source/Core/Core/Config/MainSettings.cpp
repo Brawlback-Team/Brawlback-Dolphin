@@ -74,6 +74,8 @@ const Info<bool> MAIN_AUDIO_FILL_GAPS{{System::Main, "Core", "AudioFillGaps"}, t
 const Info<bool> MAIN_AUDIO_PRESERVE_PITCH{{System::Main, "Core", "AudioPreservePitch"}, false};
 const Info<std::string> MAIN_MEMCARD_A_PATH{{System::Main, "Core", "MemcardAPath"}, ""};
 const Info<std::string> MAIN_MEMCARD_B_PATH{{System::Main, "Core", "MemcardBPath"}, ""};
+const Info<std::string> MAIN_MEMCARD_A_PATH_OVERRIDE{
+    {System::Main, "Core", "MemcardAPathOverride"}, ""};
 const Info<std::string>& GetInfoForMemcardPath(ExpansionInterface::Slot slot)
 {
   ASSERT(ExpansionInterface::IsMemcardSlot(slot));
@@ -786,6 +788,15 @@ std::string GetBootROMPath(const std::string& region_directory)
 std::string GetMemcardPath(ExpansionInterface::Slot slot, std::optional<DiscIO::Region> region,
                            u16 size_mb)
 {
+  // A game config can name its card anything, like card.raw, so if that exact file is there we use
+  // it instead of looking for one with the region in its name.
+  if (slot == ExpansionInterface::Slot::A)
+  {
+    const std::string override_path = Config::Get(MAIN_MEMCARD_A_PATH_OVERRIDE);
+    if (!override_path.empty() && File::IsFile(override_path))
+      return override_path;
+  }
+
   return GetMemcardPath(Config::Get(GetInfoForMemcardPath(slot)), slot, region, size_mb);
 }
 
