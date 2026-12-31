@@ -94,12 +94,39 @@ bool Host::GetRenderFullFocus()
   return m_render_full_focus;
 }
 
+static void SetExclusiveFullscreen(bool fullscreen)
+{
+  // Changing fullscreen can resize the swap chain immediately. Keep the video thread
+  // idle until the backend has finished replacing its backbuffer.
+  // A panic alert can temporarily give the UI thread the identity of the thread
+  // waiting for it. Trying to pause that thread again would deadlock.
+  if (Core::IsGPUThread())
+  {
+    g_gfx->SetFullscreen(fullscreen);
+    return;
+  }
+
+  auto& system = Core::System::GetInstance();
+  if (Core::IsCPUThread())
+  {
+    const bool was_running = Core::GetState(system) == Core::State::Running;
+    auto& fifo = system.GetFifo();
+    fifo.PauseAndLock();
+    g_gfx->SetFullscreen(fullscreen);
+    fifo.RestoreState(was_running);
+    return;
+  }
+
+  const Core::CPUThreadGuard guard(system);
+  g_gfx->SetFullscreen(fullscreen);
+}
+
 void Host::SetRenderFocus(bool focus)
 {
   m_render_focus = focus;
   if (g_gfx && m_render_fullscreen && g_ActiveConfig.ExclusiveFullscreenEnabled() &&
       !Config::Get(Config::MAIN_RENDER_TO_MAIN))
-    g_gfx->SetFullscreen(focus);
+    SetExclusiveFullscreen(focus);
 }
 
 void Host::SetRenderFullFocus(bool focus)
@@ -130,7 +157,7 @@ void Host::SetRenderFullscreen(bool fullscreen)
 {
   m_render_fullscreen = fullscreen;
   if (g_gfx && g_ActiveConfig.ExclusiveFullscreenEnabled())
-    g_gfx->SetFullscreen(fullscreen);
+    SetExclusiveFullscreen(fullscreen);
 }
 
 void Host::SetTASInputFocus(const bool focus)
