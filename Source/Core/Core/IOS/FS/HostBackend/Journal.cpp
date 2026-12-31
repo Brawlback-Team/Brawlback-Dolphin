@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstdio>
 
+#include "Common/ChunkFile.h"
 #include "Common/FileUtil.h"
 #include "Common/IOFile.h"
 #include "Common/Logging/Log.h"
@@ -56,6 +57,14 @@ void RemoveHostPath(const std::string& host_path)
 }
 }  // namespace
 
+void HostFileSystem::DoRollbackStorageState(PointerWrap& p)
+{
+  u64 journal_mark = p.IsWriteMode() ? JournalMark() : m_journal_mark;
+  p.Do(journal_mark);
+  if (p.IsReadMode())
+    JournalUndo(journal_mark);
+}
+
 u64 HostFileSystem::JournalMark()
 {
   m_journal_active = true;
@@ -64,14 +73,14 @@ u64 HostFileSystem::JournalMark()
   return m_journal_mark;
 }
 
-void HostFileSystem::JournalStop()
+void HostFileSystem::StopRollbackTracking()
 {
   m_journal_active = false;
   m_journal_has_fst = false;
   m_journal.clear();
 }
 
-void HostFileSystem::JournalTrim(u64 mark)
+void HostFileSystem::TrimRollbackHistory(u64 mark)
 {
   while (!m_journal.empty() && m_journal.front().seq < mark)
     m_journal.pop_front();
@@ -89,6 +98,7 @@ void HostFileSystem::JournalUndo(u64 mark)
   // records the same marks as the first run.
   m_journal_has_fst = false;
   m_journal_next_seq = mark;
+  m_journal_mark = mark;
 }
 
 HostFileSystem::JournalCheckpoint HostFileSystem::JournalBeginTransaction(bool preserve_fst) const

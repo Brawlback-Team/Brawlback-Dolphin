@@ -371,10 +371,7 @@ void HostFileSystem::DoState(PointerWrap& p)
 
   if (rollback_snapshot)
   {
-    u64 journal_mark = p.IsWriteMode() ? JournalMark() : m_journal_mark;
-    p.Do(journal_mark);
-    if (p.IsReadMode())
-      JournalUndo(journal_mark);
+    DoRollbackStorageState(p);
   }
   else if (!p.IsReadMode())
   {

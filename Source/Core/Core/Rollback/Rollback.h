@@ -10,7 +10,7 @@
 // saves and loads happen at the same instruction, CPU, DSP, timing and device state all come back
 // exactly. Subsystems check
 // InSnapshotDoState() to skip what a rollback must not touch: RAM inside DoState, JIT clears on
-// load, and NAND file contents.
+// load, and journaled storage contents.
 
 #pragma once
 
@@ -24,6 +24,7 @@
 
 #include "Common/Buffer.h"
 #include "Common/CommonTypes.h"
+#include "Core/Rollback/Storage.h"
 #include "Core/State.h"
 #include "InputCommon/GCPadStatus.h"
 #include "VideoCommon/FramebufferManager.h"
@@ -186,7 +187,7 @@ public:
 };
 
 // A full machine image at a frame boundary: the keyframe a host sends to a player joining mid-game.
-// NAND contents are sent separately.
+// Journaled storage contents are supplied separately.
 struct MachineImage
 {
   std::vector<u8> state;
@@ -209,7 +210,7 @@ public:
 
   // Returns true when the save had to allocate (a slot's first use, or a bigger state).
   bool Save(Core::System& system, s64 frame);
-  // Restores the snapshot taken at `frame`; false if missing or the state or NAND fails to restore.
+  // Returns false if the snapshot is missing or the state or storage fails to restore.
   // Only call from the frame-boundary hook: snapshots resume at the hook's pc, so loading elsewhere
   // would run the boundary twice.
   bool Load(Core::System& system, s64 frame);
@@ -223,15 +224,14 @@ public:
   const State::RollbackStateLayout& LastStateLayout() const;
   std::span<const u8> StateForFrame(s64 frame) const;
   const EFBRollbackAuditCapture* EFBAuditForFrame(s64 frame) const;
-  std::optional<u64> NandJournalMarkForFrame(s64 frame) const;
+  std::optional<StorageMarks> StorageMarksForFrame(s64 frame) const;
   const SnapshotPhaseTimings& GetLastSaveTimings() const { return m_last_save_timings; }
   const SnapshotPhaseTimings& GetLastLoadTimings() const { return m_last_load_timings; }
-  // Forgets every snapshot and stops the NAND journal. Call while emulation is still running.
+  // Forgets every snapshot and stops storage tracking. Call while emulation is still running.
   void Reset(Core::System& system);
   // Keyframes for mid-game joins. Capture writes what Save would into `image`; call it from the
-  // frame-boundary hook. `stop_journal` stops the NAND journal the capture
-  // started, for callers with no ring to undo to. LoadImage loads an image from another machine as
-  // `frame`; the NAND must already match it.
+  // frame-boundary hook. Set `stop_journal` to stop tracking when there is no ring to undo to.
+  // LoadImage requires the storage contents to already match the incoming frame.
   static bool Capture(Core::System& system, MachineImage* image, bool stop_journal);
   bool LoadImage(Core::System& system, MachineImage image, s64 frame);
 
@@ -269,7 +269,7 @@ private:
     Common::UniqueBuffer<u8> state;
     std::size_t state_size = 0;
     State::RollbackStateLayout state_layout;
-    u64 nand_journal_mark = 0;  // NAND journal position at save time
+    StorageMarks storage_marks{};
     u64 jit_compiled_mark = 0;  // JIT compiled-block journal position at save time
     std::vector<u32> jit_fifo_write_addresses;
     std::vector<u32> jit_paired_quantize_addresses;

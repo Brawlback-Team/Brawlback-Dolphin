@@ -1,0 +1,69 @@
+// Copyright 2026 YouGame
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <optional>
+#include <string>
+#include <string_view>
+
+#include "Common/CommonTypes.h"
+
+class PointerWrap;
+
+namespace Core
+{
+class System;
+}
+
+namespace Rollback
+{
+// Stable identities for independently rewindable storage. A machine can have multiple
+// participants, including both GameCube card slots.
+enum class StorageId : std::size_t
+{
+  WiiNand,
+  GCNMemCardA,
+  GCNMemCardB,
+  Count,
+};
+
+class RollbackStorage
+{
+public:
+  virtual ~RollbackStorage() = default;
+
+  // The device serializes its journal position inside DoState, before reopening dependent
+  // handles on load. Measuring, retrying a save, or immediately reserializing a restored
+  // snapshot must not advance the mark. Replaying the same changes must yield the same marks.
+  virtual void DoRollbackStorageState(PointerWrap& p) = 0;
+
+  // Position of the most recent save or restore. Marks are local to this participant and
+  // nondecreasing on a forward timeline. A rewind discards the abandoned future.
+  virtual u64 LastRollbackMark() const = 0;
+
+  // Keep the oldest retained mark and everything needed to restore it. Zero is a valid
+  // initial position and keeps all history, including for a newly loaded keyframe.
+  virtual void TrimRollbackHistory(u64 oldest_mark) = 0;
+
+  // Stop recording changes and discard the journal without undoing any changes.
+  virtual void StopRollbackTracking() = 0;
+
+  // Returns and clears a pending recording or restore error.
+  virtual bool TakeRollbackError() = 0;
+};
+
+using StorageParticipants =
+    std::array<RollbackStorage*, static_cast<std::size_t>(StorageId::Count)>;
+// An absent participant has no mark, even when another participant is at position zero.
+using StorageMarks = std::array<std::optional<u64>, static_cast<std::size_t>(StorageId::Count)>;
+
+// Borrowed pointers, valid while the current devices remain installed. Do not retain across
+// DoState or device changes.
+StorageParticipants GetStorageParticipants(Core::System& system);
+StorageMarks GetStorageMarks(const StorageParticipants& participants);
+std::string_view StorageName(StorageId id);
+std::string FormatStorageMarks(const StorageMarks& marks);
+}  // namespace Rollback

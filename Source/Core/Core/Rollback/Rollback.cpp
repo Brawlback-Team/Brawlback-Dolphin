@@ -21,8 +21,6 @@
 #include "Core/DSPEmulator.h"
 #include "Core/HW/DSP.h"
 #include "Core/HW/Memmap.h"
-#include "Core/IOS/FS/HostBackend/FS.h"
-#include "Core/IOS/IOS.h"
 #include "Core/PowerPC/JitCommon/JitBase.h"
 #include "Core/PowerPC/JitInterface.h"
 #include "Core/PowerPC/PowerPC.h"
@@ -510,13 +508,6 @@ void ForgetLearnedJitAddresses(Core::System& system, const std::vector<u32>& cha
   std::erase_if(jit->js.noSpeculativeConstantsAddresses, in_changed_page);
 }
 
-// The NAND file system, which is always the host backend. Its journal is part of Orca's
-// authoritative whole-emulator rollback state.
-IOS::HLE::FS::HostFileSystem* HostNand(Core::System& system)
-{
-  IOS::HLE::EmulationKernel* ios = system.GetIOS();
-  return ios ? static_cast<IOS::HLE::FS::HostFileSystem*>(ios->GetFS().get()) : nullptr;
-}
 }  // namespace
 
 bool InSnapshotDoState()
@@ -910,8 +901,11 @@ void SnapshotRing::Reset(Core::System& system)
   m_state_byte_details_reported = false;
   m_efb_mismatch_reported = false;
   m_efb_match_reported = false;
-  if (IOS::HLE::FS::HostFileSystem* nand = HostNand(system))
-    nand->JournalStop();
+  for (RollbackStorage* storage : GetStorageParticipants(system))
+  {
+    if (storage)
+      storage->StopRollbackTracking();
+  }
 }
 
 bool SnapshotRing::Save(Core::System& system, s64 frame)
@@ -933,7 +927,7 @@ bool SnapshotRing::Save(Core::System& system, s64 frame)
   std::size_t original_state_size = 0;
   State::RollbackStateLayout original_state_layout{};
   u64 original_l1_hash = 0;
-  u64 original_nand_mark = 0;
+  StorageMarks original_storage_marks{};
   if (compare_replayed_frame)
   {
     original_state_size = slot->state_size;
@@ -944,7 +938,7 @@ bool SnapshotRing::Save(Core::System& system, s64 frame)
     m_replay_mem1_audit = slot->audit_mem1_pages;
     m_replay_mem2_audit = slot->audit_mem2_pages;
     original_l1_hash = XXH3_64bits(slot->l1_cache.data(), slot->l1_cache.size());
-    original_nand_mark = slot->nand_journal_mark;
+    original_storage_marks = slot->storage_marks;
   }
   if (!slot)
   {
@@ -1091,18 +1085,24 @@ bool SnapshotRing::Save(Core::System& system, s64 frame)
     }
   }
 
-  // NAND changes older than the oldest snapshot can never be undone, so trim them.
-  if (IOS::HLE::FS::HostFileSystem* nand = HostNand(system))
+  // Changes older than the oldest snapshot for each participant can never be undone.
   {
     const auto phase_start = std::chrono::steady_clock::now();
-    slot->nand_journal_mark = nand->LastJournalMark();
-    u64 oldest = slot->nand_journal_mark;
-    for (const Slot& other : m_slots)
+    const auto participants = GetStorageParticipants(system);
+    slot->storage_marks = GetStorageMarks(participants);
+    for (std::size_t i = 0; i < participants.size(); ++i)
     {
-      if (other.frame >= 0)
-        oldest = std::min(oldest, other.nand_journal_mark);
+      RollbackStorage* storage = participants[i];
+      if (!storage)
+        continue;
+      u64 oldest = *slot->storage_marks[i];
+      for (const Slot& other : m_slots)
+      {
+        if (other.frame >= 0 && other.storage_marks[i])
+          oldest = std::min(oldest, *other.storage_marks[i]);
+      }
+      storage->TrimRollbackHistory(oldest);
     }
-    nand->JournalTrim(oldest);
     m_last_save_timings.journal_ms = MillisecondsSince(phase_start);
   }
 
@@ -1118,16 +1118,17 @@ bool SnapshotRing::Save(Core::System& system, s64 frame)
     const bool state_differs = DeterministicStateDiffers(original_state, original_state_layout,
                                                          replayed_state, slot->state_layout);
     const bool l1_differs = original_l1_hash != replayed_l1_hash;
-    const bool nand_differs = original_nand_mark != slot->nand_journal_mark;
+    const bool storage_differs = original_storage_marks != slot->storage_marks;
     if (!m_replay_mismatch_reported &&
-        (mem1_pages != 0 || mem2_pages != 0 || state_differs || l1_differs || nand_differs))
+        (mem1_pages != 0 || mem2_pages != 0 || state_differs || l1_differs || storage_differs))
     {
       m_replay_mismatch_reported = true;
       ERROR_LOG_FMT(CORE,
                     "Rollback replay audit: FIRST original/replay mismatch at snapshot frame {}: "
-                    "MEM1_pages={} MEM2_pages={} deterministic_state={} L1={} NAND_mark={}/{}",
-                    frame, mem1_pages, mem2_pages, state_differs, l1_differs, original_nand_mark,
-                    slot->nand_journal_mark);
+                    "MEM1_pages={} MEM2_pages={} deterministic_state={} L1={} storage=[{}]/[{}]",
+                    frame, mem1_pages, mem2_pages, state_differs, l1_differs,
+                    FormatStorageMarks(original_storage_marks),
+                    FormatStorageMarks(slot->storage_marks));
       CountDifferentPageHashes(m_replay_mem1_audit, slot->audit_mem1_pages, 0, frame, "MEM1", true);
       CountDifferentPageHashes(m_replay_mem2_audit, slot->audit_mem2_pages, 0x10000000u, frame,
                                "MEM2", true);
@@ -1148,12 +1149,12 @@ bool SnapshotRing::Load(Core::System& system, s64 frame)
   return LoadSlot(system, frame, false);
 }
 
-std::optional<u64> SnapshotRing::NandJournalMarkForFrame(s64 frame) const
+std::optional<StorageMarks> SnapshotRing::StorageMarksForFrame(s64 frame) const
 {
   const Slot* slot = Find(frame);
   if (!slot)
     return std::nullopt;
-  return slot->nand_journal_mark;
+  return slot->storage_marks;
 }
 
 bool SnapshotRing::LoadSlot(Core::System& system, s64 frame, bool redisplay)
@@ -1474,14 +1475,22 @@ bool SnapshotRing::LoadSlot(Core::System& system, s64 frame, bool redisplay)
       }
     }
   }
-  // The NAND journal must have undone every change since this snapshot.
+  // Each storage participant must have undone every change since this snapshot.
   const auto journal_start = std::chrono::steady_clock::now();
-  if (IOS::HLE::FS::HostFileSystem* nand = HostNand(system); nand && nand->TakeJournalError())
+  const auto participants = GetStorageParticipants(system);
+  bool storage_ok = true;
+  for (std::size_t i = 0; i < participants.size(); ++i)
   {
-    ERROR_LOG_FMT(CORE, "Rollback: the NAND could not be restored to frame {}", frame);
-    return false;
+    if (participants[i] && participants[i]->TakeRollbackError())
+    {
+      ERROR_LOG_FMT(CORE, "Rollback: {} could not be restored to frame {}",
+                    StorageName(static_cast<StorageId>(i)), frame);
+      storage_ok = false;
+    }
   }
   m_last_load_timings.journal_ms = MillisecondsSince(journal_start);
+  if (!storage_ok)
+    return false;
 
   if (trace)
     NOTICE_LOG_FMT(CORE, "Rollback trace: load frame {} complete", frame);
@@ -1518,8 +1527,11 @@ bool SnapshotRing::Capture(Core::System& system, MachineImage* image, bool stop_
   image->l1_cache.assign(memory.GetL1Cache(), memory.GetL1Cache() + memory.GetL1CacheSize());
   if (stop_journal)
   {
-    if (IOS::HLE::FS::HostFileSystem* nand = HostNand(system))
-      nand->JournalStop();
+    for (RollbackStorage* storage : GetStorageParticipants(system))
+    {
+      if (storage)
+        storage->StopRollbackTracking();
+    }
   }
   return true;
 }
@@ -1574,7 +1586,15 @@ bool SnapshotRing::LoadImage(Core::System& system, MachineImage image, s64 frame
       jit->js.rollbackCompiledBlocks.pop_front();
     }
   }
-  slot->nand_journal_mark = 0;
+  // The image's storage contents are established separately. Retain all local history until
+  // this keyframe leaves the ring.
+  slot->storage_marks = {};
+  const auto participants = GetStorageParticipants(system);
+  for (std::size_t i = 0; i < participants.size(); ++i)
+  {
+    if (participants[i])
+      slot->storage_marks[i] = 0;
+  }
   // A joining machine has nothing on screen yet, so show the keyframe's frame.
   return LoadSlot(system, frame, true);
 }
