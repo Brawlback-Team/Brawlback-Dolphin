@@ -51,8 +51,11 @@ protected:
     const auto region = Config::ToGameCubeRegion(SConfig::GetInstance().m_region);
     const std::string folder = Config::GetGCIFolderPath(Slot::A, region);
     ASSERT_TRUE(File::CreateFullPath(folder + "/"));
-    CreateGCISave(folder + "/test.gci");
+    m_save_path = folder + "/test.gci";
+    CreateGCISave(m_save_path);
   }
+
+  std::string m_save_path;
 
   void WriteSystemBlock(Memcard::SystemBlock block, const auto& data)
   {
@@ -96,35 +99,39 @@ protected:
 TEST_F(StorageRollbackGCIFolderTest, RewindsCardStateAndReplaysWrite)
 {
   auto* card = Card();
-  // Exercise the system area without touching the card identity or save data.
+  // Update the header and save data in the same journal interval.
   constexpr u32 address = offsetof(Memcard::Header, m_unused_1);
   const u8 original = ReadByte(card, address);
-  const auto first = Save(0);
-  ASSERT_TRUE(first);
-  Program(card, {FIRST_BYTE, NEXT_BYTE}, address);
-  const auto second = Save(1);
-  ASSERT_TRUE(second);
-  EXPECT_EQ(ReadByte(card, address), FIRST_BYTE);
-  ASSERT_TRUE(Load(0));
-  EXPECT_EQ(ReadByte(card, address), original);
-  Program(card, {FIRST_BYTE, NEXT_BYTE}, address);
-  EXPECT_EQ(Save(1), second);
-}
+  const u8 original_next = ReadByte(card, address + 1);
+  const auto write = [card] {
+    Program(card, {FIRST_BYTE, NEXT_BYTE}, address);
+    Program(card, {NEXT_BYTE});
+  };
+  const auto expect_written_data = [card] {
+    EXPECT_EQ(ReadByte(card, address), FIRST_BYTE);
+    EXPECT_EQ(ReadByte(card, address + 1), NEXT_BYTE);
+    EXPECT_EQ(ReadByte(card), NEXT_BYTE);
+  };
 
-TEST_F(StorageRollbackGCIFolderTest, RewindsExistingSaveData)
-{
-  auto* card = Card();
   EXPECT_EQ(ReadByte(card), ORIGINAL_GCI_BYTE);
   ASSERT_TRUE(Save(0));
-  Program(card, {FIRST_BYTE});
-  EXPECT_EQ(ReadByte(card), FIRST_BYTE);
+  write();
+  const auto second = Save(1);
+  ASSERT_TRUE(second);
+  expect_written_data();
+
   ASSERT_TRUE(Load(0));
+  EXPECT_EQ(ReadByte(card, address), original);
+  EXPECT_EQ(ReadByte(card, address + 1), original_next);
   EXPECT_EQ(ReadByte(card), ORIGINAL_GCI_BYTE);
+  write();
+  EXPECT_EQ(Save(1), second);
+  expect_written_data();
 }
 
-TEST_F(StorageRollbackGCIFolderTest, PreservesRetiredWritesOnRemoval)
+TEST_F(StorageRollbackGCIFolderTest, ReadOnlySessionPreservesGCIFile)
 {
-  CheckCardRemoval();
+  CheckReadOnlySave(m_save_path);
 }
 
 TEST_F(StorageRollbackGCIFolderTest, RelocationPreservesUnflushedData)
@@ -246,6 +253,19 @@ TEST_F(StorageRollbackGCIBackendTest, DefersDiskWritesUntilTrackingStops)
 
   StopTrackingAndFlush();
   ExpectDiskByte(FIRST_BYTE);
+}
+
+TEST_F(StorageRollbackGCIBackendTest, RewoundDeletionDoesNotReachDisk)
+{
+  GCMemcardDirectory::Undo undo{};
+  m_card->BeginInterval(undo);
+  PublishEntry({});
+  ExpectCardByte(ERASED, FIRST_DIRECTORY);
+
+  m_card->RestoreInterval(undo);
+  StopTrackingAndFlush();
+  ExpectDiskByte(ORIGINAL_GCI_BYTE);
+  EXPECT_FALSE(File::Exists(m_path + ".deleted"));
 }
 
 TEST_F(StorageRollbackGCIBackendTest, ReusingDeletedSlotDoesNotReloadDeletedSave)
