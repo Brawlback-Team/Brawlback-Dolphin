@@ -31,7 +31,11 @@ add_dolphin_test(ESFormatsTest IOS/ES/FormatsTest.cpp)
 
 add_dolphin_test(FileSystemTest IOS/FS/FileSystemTest.cpp)
 
-add_dolphin_test(StorageRollbackTest Rollback/StorageRollbackTest.cpp Rollback/MemoryCardRollbackTest.cpp)
+add_dolphin_test(StorageRollbackTest
+  Rollback/StorageRollbackTest.cpp
+  Rollback/MemoryCardRollbackTest.cpp
+  Rollback/GCIFolderRollbackTest.cpp
+)
 
 add_dolphin_test(SDIOSlot0Test IOS/SDIO/SDIOSlot0Test.cpp)
 
