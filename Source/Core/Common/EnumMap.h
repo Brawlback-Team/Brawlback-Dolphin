@@ -31,6 +31,8 @@ public:
   constexpr EnumMap(EnumMap&& other) = default;
   constexpr EnumMap& operator=(EnumMap&& other) = default;
 
+  constexpr bool operator==(const EnumMap& other) const { return m_array == other.m_array; }
+
   // Constructor that accepts exactly size Vs (enforcing that all must be specified).
   template <typename... T>
   constexpr EnumMap(T... values) requires(Common::IsNOf<V, s_size, T...>::value)

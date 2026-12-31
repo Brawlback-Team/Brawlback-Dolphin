@@ -30,9 +30,21 @@
 
 namespace
 {
+using Rollback::StorageId;
 using namespace IOS::HLE::FS;
 
 constexpr Modes MODES{Mode::ReadWrite, Mode::None, Mode::None};
+
+TEST(StorageRollbackMarksTest, IncludesLastSlotAndDistinguishesZeroFromAbsent)
+{
+  Rollback::StorageMarks marks{};
+  marks[StorageId::WiiNand] = 5;
+  const auto without_card = marks;
+
+  marks[StorageId::GCNMemCardB] = 0;
+  EXPECT_NE(marks, without_card);
+  EXPECT_EQ(Rollback::FormatStorageMarks(marks), "WiiNand=5, GCNMemCardB=0");
+}
 
 class StorageRollbackFileSystemTest : public testing::Test
 {
@@ -173,7 +185,6 @@ protected:
 
   bool Load(s64 frame) { return m_ring.Load(m_system, frame); }
 
-  static constexpr auto NAND_INDEX = static_cast<std::size_t>(Rollback::StorageId::WiiNand);
   Core::System& m_system = Core::System::GetInstance();
   Rollback::SnapshotRing m_ring{2};
   FileSystem* m_fs = nullptr;
@@ -188,8 +199,8 @@ TEST_F(StorageRollbackTest, DistinguishesInitialMarkFromAbsentCard)
 {
   const auto initial = Save(0);
   ASSERT_TRUE(initial);
-  EXPECT_EQ((*initial)[NAND_INDEX], 0u);
-  EXPECT_FALSE((*initial)[static_cast<std::size_t>(Rollback::StorageId::GCNMemCardA)]);
+  EXPECT_EQ((*initial)[StorageId::WiiNand], 0u);
+  EXPECT_FALSE((*initial)[StorageId::GCNMemCardA]);
 }
 
 TEST_F(StorageRollbackTest, RewindsOldestRetainedSnapshotAndDiscardsFuture)
@@ -215,11 +226,11 @@ TEST_F(StorageRollbackTest, ReplayingRenameReproducesMarks)
   ASSERT_EQ(m_fs->CreateFile(0, 0, "/tmp/kept", 0, MODES), ResultCode::Success);
   const auto first = Save(1);
   ASSERT_TRUE(first);
-  ASSERT_TRUE((*first)[NAND_INDEX]);
+  ASSERT_TRUE((*first)[StorageId::WiiNand]);
   ASSERT_EQ(m_fs->Rename(0, 0, "/tmp/kept", "/sys/kept"), ResultCode::Success);
   const auto second = Save(2);
   ASSERT_TRUE(second);
-  EXPECT_GT((*second)[NAND_INDEX], (*first)[NAND_INDEX]);
+  EXPECT_GT((*second)[StorageId::WiiNand], (*first)[StorageId::WiiNand]);
 
   ASSERT_TRUE(Load(1));
   EXPECT_EQ(Save(1), first);

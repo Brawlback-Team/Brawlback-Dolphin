@@ -10,6 +10,7 @@
 #include <string_view>
 
 #include "Common/CommonTypes.h"
+#include "Common/EnumMap.h"
 
 class PointerWrap;
 
@@ -27,7 +28,12 @@ enum class StorageId : std::size_t
   WiiNand,
   GCNMemCardA,
   GCNMemCardB,
-  Count,
+};
+
+constexpr std::array STORAGE_IDS{
+  StorageId::WiiNand,
+  StorageId::GCNMemCardA,
+  StorageId::GCNMemCardB,
 };
 
 class StorageRollback
@@ -55,10 +61,9 @@ public:
   virtual bool TakeRollbackError() = 0;
 };
 
-using StorageParticipants =
-    std::array<StorageRollback*, static_cast<std::size_t>(StorageId::Count)>;
+using StorageParticipants = Common::EnumMap<StorageRollback*, STORAGE_IDS.back()>;
 // An absent participant has no mark, even when another participant is at position zero.
-using StorageMarks = std::array<std::optional<u64>, static_cast<std::size_t>(StorageId::Count)>;
+using StorageMarks = Common::EnumMap<std::optional<u64>, STORAGE_IDS.back()>;
 
 // Borrowed pointers, valid while the current devices remain installed. Do not retain across
 // DoState or device changes.

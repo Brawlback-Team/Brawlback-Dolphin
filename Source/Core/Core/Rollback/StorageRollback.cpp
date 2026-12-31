@@ -16,8 +16,8 @@ StorageParticipants GetStorageParticipants(Core::System& system)
   StorageParticipants participants{};
   if (IOS::HLE::EmulationKernel* ios = system.GetIOS())
   {
-    size_t nand_index = static_cast<std::size_t>(StorageId::WiiNand);
-    participants[nand_index] = static_cast<IOS::HLE::FS::HostFileSystem*>(ios->GetFS().get());
+    participants[StorageId::WiiNand] =
+        static_cast<IOS::HLE::FS::HostFileSystem*>(ios->GetFS().get());
   }
   return participants;
 }
@@ -25,10 +25,10 @@ StorageParticipants GetStorageParticipants(Core::System& system)
 StorageMarks GetStorageMarks(const StorageParticipants& participants)
 {
   StorageMarks marks{};
-  for (std::size_t i = 0; i < participants.size(); ++i)
+  for (StorageId id : STORAGE_IDS)
   {
-    if (participants[i])
-      marks[i] = participants[i]->LastRollbackMark();
+    if (participants[id])
+      marks[id] = participants[id]->LastRollbackMark();
   }
   return marks;
 }
@@ -51,13 +51,13 @@ std::string_view StorageName(StorageId id)
 std::string FormatStorageMarks(const StorageMarks& marks)
 {
   std::string result;
-  for (std::size_t i = 0; i < marks.size(); ++i)
+  for (StorageId id : STORAGE_IDS)
   {
-    if (marks[i])
+    if (marks[id])
     {
       if (!result.empty())
         result += ", ";
-      result += fmt::format("{}={}", StorageName(static_cast<StorageId>(i)), *marks[i]);
+      result += fmt::format("{}={}", StorageName(id), *marks[id]);
     }
   }
   return result.empty() ? "none" : result;

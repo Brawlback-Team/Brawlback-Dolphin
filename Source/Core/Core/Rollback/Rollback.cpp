@@ -1090,16 +1090,16 @@ bool SnapshotRing::Save(Core::System& system, s64 frame)
     const auto phase_start = std::chrono::steady_clock::now();
     const auto participants = GetStorageParticipants(system);
     slot->storage_marks = GetStorageMarks(participants);
-    for (std::size_t i = 0; i < participants.size(); ++i)
+    for (StorageId id : STORAGE_IDS)
     {
-      StorageRollback* storage = participants[i];
+      StorageRollback* storage = participants[id];
       if (!storage)
         continue;
-      u64 oldest = *slot->storage_marks[i];
+      u64 oldest = *slot->storage_marks[id];
       for (const Slot& other : m_slots)
       {
-        if (other.frame >= 0 && other.storage_marks[i])
-          oldest = std::min(oldest, *other.storage_marks[i]);
+        if (other.frame >= 0 && other.storage_marks[id])
+          oldest = std::min(oldest, *other.storage_marks[id]);
       }
       storage->TrimRollbackHistory(oldest);
     }
@@ -1479,12 +1479,11 @@ bool SnapshotRing::LoadSlot(Core::System& system, s64 frame, bool redisplay)
   const auto journal_start = std::chrono::steady_clock::now();
   const auto participants = GetStorageParticipants(system);
   bool storage_ok = true;
-  for (std::size_t i = 0; i < participants.size(); ++i)
+  for (StorageId id : STORAGE_IDS)
   {
-    if (participants[i] && participants[i]->TakeRollbackError())
+    if (participants[id] && participants[id]->TakeRollbackError())
     {
-      ERROR_LOG_FMT(CORE, "Rollback: {} could not be restored to frame {}",
-                    StorageName(static_cast<StorageId>(i)), frame);
+      ERROR_LOG_FMT(CORE, "Rollback: {} could not be restored to frame {}", StorageName(id), frame);
       storage_ok = false;
     }
   }
@@ -1590,10 +1589,10 @@ bool SnapshotRing::LoadImage(Core::System& system, MachineImage image, s64 frame
   // this keyframe leaves the ring.
   slot->storage_marks = {};
   const auto participants = GetStorageParticipants(system);
-  for (std::size_t i = 0; i < participants.size(); ++i)
+  for (StorageId id : STORAGE_IDS)
   {
-    if (participants[i])
-      slot->storage_marks[i] = 0;
+    if (participants[id])
+      slot->storage_marks[id] = 0;
   }
   // A joining machine has nothing on screen yet, so show the keyframe's frame.
   return LoadSlot(system, frame, true);
