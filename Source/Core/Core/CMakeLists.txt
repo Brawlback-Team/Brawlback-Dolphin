@@ -214,6 +214,7 @@ add_library(core
   HW/EXI/EXI_DeviceIPL.h
   HW/EXI/EXI_DeviceMemoryCard.cpp
   HW/EXI/EXI_DeviceMemoryCard.h
+  HW/EXI/EXI_DeviceMemoryCardJournal.cpp
   HW/EXI/EXI_DeviceModem.cpp
   HW/EXI/EXI_DeviceModem.h
   HW/EXI/EXI.cpp
@@ -235,6 +236,7 @@ add_library(core
   HW/GCMemcard/GCMemcardBase.h
   HW/GCMemcard/GCMemcardDirectory.cpp
   HW/GCMemcard/GCMemcardDirectory.h
+  HW/GCMemcard/GCMemcardDirectoryJournal.cpp
   HW/GCMemcard/GCMemcardRaw.cpp
   HW/GCMemcard/GCMemcardRaw.h
   HW/GCMemcard/GCMemcardUtils.cpp
