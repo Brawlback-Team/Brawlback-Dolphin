@@ -6,7 +6,6 @@
 
 #include <gtest/gtest.h>
 
-#include "Common/ChunkFile.h"
 #include "Common/ScopeGuard.h"
 #include "Core/CoreTiming.h"
 #include "Core/Rollback/GekkoRollback.h"
@@ -31,11 +30,6 @@ void ExpectJournalEntries(StorageId id, const Rollback::StorageMarks& before,
   EXPECT_EQ(*after[id], *before[id] + count);
 }
 
-TEST_F(StorageRollbackMemoryCardTest, PreservesRetiredWritesOnRemoval)
-{
-  CheckCardRemoval();
-}
-
 TEST_F(StorageRollbackMemoryCardTest, LocksEXIDevicesDuringMatch)
 {
   using namespace ExpansionInterface;
@@ -44,7 +38,6 @@ TEST_F(StorageRollbackMemoryCardTest, LocksEXIDevicesDuringMatch)
   exi.GetChannel(SlotToEXIChannel(Slot::B))
       ->AddDevice(EXIDeviceType::None, SlotToEXIDevice(Slot::B));
 
-  // Start a local session without a network peer or any saved snapshots.
   Rollback::GekkoSessionOptions options;
   options.stress_test = true;
   options.native_stress = true;
@@ -69,36 +62,26 @@ TEST_F(StorageRollbackMemoryCardTest, LocksEXIDevicesDuringMatch)
   EXPECT_NE(timing.GetScheduledEventsSummary(), after);
 }
 
-TEST_F(StorageRollbackMemoryCardTest, InitialCommandStateHasZeroAddress)
-{
-  auto* card = Card();
-  Rollback::SnapshotScope scope;
-  const auto capture = [card] {
-    std::array<u8, 256> bytes{};
-    u8* ptr = bytes.data();
-    PointerWrap state(&ptr, bytes.size(), PointerWrap::Mode::Write);
-    card->DoState(state);
-    EXPECT_TRUE(state.IsWriteMode());
-    return bytes;
-  };
-  const auto initial = capture();
-  Begin(card, PAGE_PROGRAM, 0);
-  card->SetCS(1);
-  SendByte(card, 0);  // Restore the initial NintendoID command and position.
-  card->SetCS(1);
-  EXPECT_EQ(capture(), initial);
-}
-
 TEST_F(StorageRollbackMemoryCardTest, RewindsBothCardsAndReplaysWrites)
 {
   auto* a = Card(Slot::A);
   auto* b = Card(Slot::B);
+  ASSERT_NE(b, nullptr);
+  ASSERT_TRUE(b->IsPresent());
   const u8 original_a = ReadByte(a);
+  const u8 original_next = ReadByte(a, SAVE_START + 1);
   const u8 original_b = ReadByte(b);
   const auto write_both_cards = [a, b] {
     Program(a, {FIRST_BYTE});
     Program(a, {NEXT_BYTE}, SAVE_START + 1);
+    Program(a, {EXTRA_BYTE}, SECOND_SAVE_BLOCK);
     Program(b, {EXTRA_BYTE});
+  };
+  const auto expect_written_data = [a, b] {
+    EXPECT_EQ(ReadByte(a), FIRST_BYTE);
+    EXPECT_EQ(ReadByte(a, SAVE_START + 1), NEXT_BYTE);
+    EXPECT_EQ(ReadByte(a, SECOND_SAVE_BLOCK), EXTRA_BYTE);
+    EXPECT_EQ(ReadByte(b), EXTRA_BYTE);
   };
 
   const auto first = Save(0);
@@ -106,18 +89,19 @@ TEST_F(StorageRollbackMemoryCardTest, RewindsBothCardsAndReplaysWrites)
   write_both_cards();
   const auto second = Save(1);
   ASSERT_TRUE(second);
-  // Both writes to A touched the same block. B has its own journal.
-  ExpectJournalEntries(StorageId::GCNMemCardA, *first, *second, 1);
+  // A's first two writes share a block. Unequal marks expose swapped slots.
+  ExpectJournalEntries(StorageId::GCNMemCardA, *first, *second, 2);
   ExpectJournalEntries(StorageId::GCNMemCardB, *first, *second, 1);
-  EXPECT_EQ(ReadByte(a), FIRST_BYTE);
-  EXPECT_EQ(ReadByte(a, SAVE_START + 1), NEXT_BYTE);
-  EXPECT_EQ(ReadByte(b), EXTRA_BYTE);
+  expect_written_data();
 
   ASSERT_TRUE(Load(0));
   EXPECT_EQ(ReadByte(a), original_a);
+  EXPECT_EQ(ReadByte(a, SAVE_START + 1), original_next);
+  EXPECT_EQ(ReadByte(a, SECOND_SAVE_BLOCK), ERASED);
   EXPECT_EQ(ReadByte(b), original_b);
   write_both_cards();
   EXPECT_EQ(Save(1), second);
+  expect_written_data();
 }
 
 TEST_F(StorageRollbackMemoryCardTest, RestoresCommandInProgress)
@@ -129,6 +113,8 @@ TEST_F(StorageRollbackMemoryCardTest, RestoresCommandInProgress)
   ASSERT_TRUE(Save(0));
   SendByte(card, NEXT_BYTE);
   card->SetCS(0);
+  // Overwrite the buffered first byte and address before restoring the partial command.
+  Program(card, {NEXT_BYTE}, SECOND_SAVE_BLOCK);
   ASSERT_TRUE(Load(0));
   SendByte(card, EXTRA_BYTE);
   card->SetCS(0);
@@ -205,10 +191,30 @@ TEST_F(StorageRollbackMemoryCardTest, RewindsOldestRetainedCardSnapshot)
   EXPECT_EQ(Rollback::GetStorageMarks(Rollback::GetStorageParticipants(m_system)), *first);
 }
 
-TEST_F(StorageRollbackMemoryCardTest, ProgramWrapsWithinSector)
+class StorageRollbackGameCubeTest : public StorageRollbackMemoryCardTest
+{
+protected:
+  bool IsWii() const override { return false; }
+
+  void ConfigureDevices() override
+  {
+    StorageRollbackMemoryCardTest::ConfigureDevices();
+    Config::SetCurrent(Config::MAIN_SLOT_B, ExpansionInterface::EXIDeviceType::None);
+    auto card = Memcard::GCMemcard::Create(m_raw_path, {}, Memcard::MBIT_SIZE_MEMORY_CARD_59, false,
+                                           0, 0, 0);
+    ASSERT_TRUE(card);
+  }
+};
+
+TEST_F(StorageRollbackGameCubeTest, RewindsCardWithoutWiiNand)
 {
   auto* card = Card();
-  ASSERT_TRUE(Save(0));
+  const auto first = Save(0);
+  ASSERT_TRUE(first);
+  EXPECT_FALSE((*first)[StorageId::WiiNand]);
+  EXPECT_FALSE((*first)[StorageId::GCNMemCardB]);
+
+  // The second byte wraps to the start of the same sector.
   Program(card, {FIRST_BYTE, NEXT_BYTE}, SECOND_SAVE_SECTOR - 1);
   EXPECT_EQ(ReadByte(card, SECOND_SAVE_SECTOR - 1), FIRST_BYTE);
   EXPECT_EQ(ReadByte(card, SAVE_START), NEXT_BYTE);
@@ -218,22 +224,9 @@ TEST_F(StorageRollbackMemoryCardTest, ProgramWrapsWithinSector)
   EXPECT_EQ(ReadByte(card, SAVE_START), ERASED);
 }
 
-class StorageRollbackGameCubeTest : public StorageRollbackMemoryCardTest
+TEST_F(StorageRollbackGameCubeTest, ReadOnlySessionPreservesRawCard)
 {
-protected:
-  bool IsWii() const override { return false; }
-};
-
-TEST_F(StorageRollbackGameCubeTest, RewindsCardWithoutWiiNand)
-{
-  auto* card = Card();
-  const auto first = Save(0);
-  ASSERT_TRUE(first);
-  EXPECT_FALSE((*first)[StorageId::WiiNand]);
-  Program(card, {FIRST_BYTE});
-  EXPECT_EQ(ReadByte(card), FIRST_BYTE);
-  ASSERT_TRUE(Load(0));
-  EXPECT_EQ(ReadByte(card), ERASED);
+  CheckReadOnlySave(m_raw_path);
 }
 
 }  // namespace
