@@ -901,7 +901,7 @@ void SnapshotRing::Reset(Core::System& system)
   m_state_byte_details_reported = false;
   m_efb_mismatch_reported = false;
   m_efb_match_reported = false;
-  for (RollbackStorage* storage : GetStorageParticipants(system))
+  for (StorageRollback* storage : GetStorageParticipants(system))
   {
     if (storage)
       storage->StopRollbackTracking();
@@ -1092,7 +1092,7 @@ bool SnapshotRing::Save(Core::System& system, s64 frame)
     slot->storage_marks = GetStorageMarks(participants);
     for (std::size_t i = 0; i < participants.size(); ++i)
     {
-      RollbackStorage* storage = participants[i];
+      StorageRollback* storage = participants[i];
       if (!storage)
         continue;
       u64 oldest = *slot->storage_marks[i];
@@ -1527,7 +1527,7 @@ bool SnapshotRing::Capture(Core::System& system, MachineImage* image, bool stop_
   image->l1_cache.assign(memory.GetL1Cache(), memory.GetL1Cache() + memory.GetL1CacheSize());
   if (stop_journal)
   {
-    for (RollbackStorage* storage : GetStorageParticipants(system))
+    for (StorageRollback* storage : GetStorageParticipants(system))
     {
       if (storage)
         storage->StopRollbackTracking();

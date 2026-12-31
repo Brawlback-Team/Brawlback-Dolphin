@@ -18,7 +18,7 @@
 #include "Common/CommonTypes.h"
 #include "Common/IOFile.h"
 #include "Core/IOS/FS/FileSystem.h"
-#include "Core/Rollback/Storage.h"
+#include "Core/Rollback/StorageRollback.h"
 
 namespace IOS::HLE::FS
 {
@@ -26,7 +26,7 @@ namespace IOS::HLE::FS
 ///
 /// Ignores metadata like permissions, attributes and various checks and also
 /// sometimes returns wrong information because metadata is not available.
-class HostFileSystem final : public FileSystem, public Rollback::RollbackStorage
+class HostFileSystem final : public FileSystem, public Rollback::StorageRollback
 {
 public:
   HostFileSystem(std::string root_path, std::vector<NandRedirect> nand_redirects = {});
@@ -69,7 +69,7 @@ public:
   // Orca rollback: rollback snapshots keep no NAND contents. Each records a journal mark instead
   // (DoState), and loading one undoes every NAND change journaled after its mark. Journaling starts
   // with the first snapshot. The snapshot ring forgets changes older than its oldest snapshot.
-  void DoRollbackStorageState(PointerWrap& p) override;
+  void DoStorageRollbackState(PointerWrap& p) override;
   u64 LastRollbackMark() const override { return m_journal_mark; }
   void TrimRollbackHistory(u64 mark) override;
   void StopRollbackTracking() override;

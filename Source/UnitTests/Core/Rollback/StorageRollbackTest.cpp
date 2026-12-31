@@ -22,7 +22,7 @@
 #include "Core/IOS/IOS.h"
 #include "Core/PowerPC/PowerPC.h"
 #include "Core/Rollback/Rollback.h"
-#include "Core/Rollback/Storage.h"
+#include "Core/Rollback/StorageRollback.h"
 #include "Core/System.h"
 #include "Core/WiiRoot.h"
 #include "UICommon/UICommon.h"
@@ -34,7 +34,7 @@ using namespace IOS::HLE::FS;
 
 constexpr Modes MODES{Mode::ReadWrite, Mode::None, Mode::None};
 
-class RollbackFileSystemTest : public testing::Test
+class StorageRollbackFileSystemTest : public testing::Test
 {
 protected:
   void SetUp() override
@@ -71,7 +71,7 @@ private:
   std::array<u8, 65536> m_snapshot{};
 };
 
-TEST_F(RollbackFileSystemTest, RestoresOverwrittenBytesOnRepeatedRewinds)
+TEST_F(StorageRollbackFileSystemTest, RestoresOverwrittenBytesOnRepeatedRewinds)
 {
   ASSERT_EQ(m_fs->CreateFile(0, 0, "/tmp/f", 0, MODES), ResultCode::Success);
   auto file = m_fs->OpenFile(0, 0, "/tmp/f", Mode::ReadWrite);
@@ -93,7 +93,7 @@ TEST_F(RollbackFileSystemTest, RestoresOverwrittenBytesOnRepeatedRewinds)
   }
 }
 
-TEST_F(RollbackFileSystemTest, RestoresOpenFileOffset)
+TEST_F(StorageRollbackFileSystemTest, RestoresOpenFileOffset)
 {
   ASSERT_EQ(m_fs->CreateFile(0, 0, "/tmp/f", 0, MODES), ResultCode::Success);
   auto file = m_fs->OpenFile(0, 0, "/tmp/f", Mode::ReadWrite);
@@ -109,7 +109,7 @@ TEST_F(RollbackFileSystemTest, RestoresOpenFileOffset)
   EXPECT_EQ(status->offset, 1u);
 }
 
-TEST_F(RollbackFileSystemTest, RemovesFilesCreatedAfterSnapshot)
+TEST_F(StorageRollbackFileSystemTest, RemovesFilesCreatedAfterSnapshot)
 {
   ASSERT_TRUE(Save());
   const u64 mark = m_fs->LastRollbackMark();
@@ -121,7 +121,7 @@ TEST_F(RollbackFileSystemTest, RemovesFilesCreatedAfterSnapshot)
 }
 
 // Exercise device discovery and the real snapshot ring without a disc or render window.
-class RollbackStorageTest : public testing::Test
+class StorageRollbackTest : public testing::Test
 {
 protected:
   void SetUp() override
@@ -184,7 +184,7 @@ private:
   bool m_video_initialized = false;
 };
 
-TEST_F(RollbackStorageTest, DistinguishesInitialMarkFromAbsentCard)
+TEST_F(StorageRollbackTest, DistinguishesInitialMarkFromAbsentCard)
 {
   const auto initial = Save(0);
   ASSERT_TRUE(initial);
@@ -192,7 +192,7 @@ TEST_F(RollbackStorageTest, DistinguishesInitialMarkFromAbsentCard)
   EXPECT_FALSE((*initial)[static_cast<std::size_t>(Rollback::StorageId::GCNMemCardA)]);
 }
 
-TEST_F(RollbackStorageTest, RewindsOldestRetainedSnapshotAndDiscardsFuture)
+TEST_F(StorageRollbackTest, RewindsOldestRetainedSnapshotAndDiscardsFuture)
 {
   ASSERT_TRUE(Save(0));
   ASSERT_EQ(m_fs->CreateFile(0, 0, "/tmp/kept", 0, MODES), ResultCode::Success);
@@ -210,7 +210,7 @@ TEST_F(RollbackStorageTest, RewindsOldestRetainedSnapshotAndDiscardsFuture)
   EXPECT_FALSE(m_fs->GetMetadata(0, 0, "/sys/kept").has_value());
 }
 
-TEST_F(RollbackStorageTest, ReplayingRenameReproducesMarks)
+TEST_F(StorageRollbackTest, ReplayingRenameReproducesMarks)
 {
   ASSERT_EQ(m_fs->CreateFile(0, 0, "/tmp/kept", 0, MODES), ResultCode::Success);
   const auto first = Save(1);

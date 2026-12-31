@@ -30,15 +30,15 @@ enum class StorageId : std::size_t
   Count,
 };
 
-class RollbackStorage
+class StorageRollback
 {
 public:
-  virtual ~RollbackStorage() = default;
+  virtual ~StorageRollback() = default;
 
   // The device serializes its journal position inside DoState, before reopening dependent
   // handles on load. Measuring, retrying a save, or immediately reserializing a restored
   // snapshot must not advance the mark. Replaying the same changes must yield the same marks.
-  virtual void DoRollbackStorageState(PointerWrap& p) = 0;
+  virtual void DoStorageRollbackState(PointerWrap& p) = 0;
 
   // Position of the most recent save or restore. Marks are local to this participant and
   // nondecreasing on a forward timeline. A rewind discards the abandoned future.
@@ -56,7 +56,7 @@ public:
 };
 
 using StorageParticipants =
-    std::array<RollbackStorage*, static_cast<std::size_t>(StorageId::Count)>;
+    std::array<StorageRollback*, static_cast<std::size_t>(StorageId::Count)>;
 // An absent participant has no mark, even when another participant is at position zero.
 using StorageMarks = std::array<std::optional<u64>, static_cast<std::size_t>(StorageId::Count)>;
 

@@ -73,7 +73,7 @@
 #include "Core/Rollback/DirtyBitmap.h"
 #include "Core/Rollback/DirtyPages.h"
 #include "Core/Rollback/Rollback.h"
-#include "Core/Rollback/Storage.h"
+#include "Core/Rollback/StorageRollback.h"
 #include "Core/System.h"
 #include "InputCommon/ControllerInterface/ControllerInterface.h"
 #include "InputCommon/GCAdapter.h"

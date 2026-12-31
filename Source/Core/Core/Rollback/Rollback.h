@@ -24,7 +24,7 @@
 
 #include "Common/Buffer.h"
 #include "Common/CommonTypes.h"
-#include "Core/Rollback/Storage.h"
+#include "Core/Rollback/StorageRollback.h"
 #include "Core/State.h"
 #include "InputCommon/GCPadStatus.h"
 #include "VideoCommon/FramebufferManager.h"
