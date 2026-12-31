@@ -322,6 +322,7 @@ s32 GCMemcardDirectory::Read(u32 src_address, s32 length, u8* dest_address)
 void GCMemcardDirectory::BeginInterval(Undo& undo)
 {
   undo.save_count = m_saves.size();
+  undo.pending_deletion_count = m_pending_deletions.size();
   m_undo = &undo;
 }
 
@@ -336,6 +337,7 @@ void GCMemcardDirectory::RecordSave(size_t index, bool discard, int data_block)
   if (inserted)
   {
     original.header = save.m_gci_header;
+    original.filename = save.m_filename;
     original.used_blocks = save.m_used_blocks;
     original.dirty = save.m_dirty;
     original.loaded = !save.m_save_data.empty();
@@ -359,10 +361,12 @@ void GCMemcardDirectory::RestoreInterval(Undo& undo)
   for (const auto& [block, original] : undo.system_blocks)
     std::ranges::copy(original.m_block, GetSystemBlock(block).begin());
   m_saves.resize(undo.save_count);
+  m_pending_deletions.resize(undo.pending_deletion_count);
   for (auto& [index, original] : undo.saves)
   {
     auto& save = m_saves[index];
     save.m_gci_header = original.header;
+    save.m_filename = std::move(original.filename);
     save.m_used_blocks = std::move(original.used_blocks);
     save.m_dirty = original.dirty;
     if (!original.loaded)
@@ -454,7 +458,13 @@ inline void GCMemcardDirectory::SyncSaves()
         const u32 new_gamecode = Common::swap32(current->m_dir_entries[i].m_gamecode.data());
         const u32 old_start = m_saves[i].m_gci_header.m_first_block;
         const u32 new_start = current->m_dir_entries[i].m_first_block;
-        RecordSave(i, old_start != new_start);
+        // A relocation changes the BAT mapping. The live blocks may be newer than disk.
+        const auto& old_entry = m_saves[i].m_gci_header;
+        const auto& new_entry = current->m_dir_entries[i];
+        const bool relocating = m_rollback_tracking && HasSameIdentity(old_entry, new_entry) &&
+                                old_entry.m_block_count == new_entry.m_block_count;
+        const bool discard_data = old_start != new_start && !relocating;
+        RecordSave(i, discard_data);
         m_saves[i].m_dirty = true;
 
         if ((gamecode != 0xFFFFFFFF) && (gamecode != new_gamecode))
@@ -470,7 +480,8 @@ inline void GCMemcardDirectory::SyncSaves()
         {
           INFO_LOG_FMT(EXPANSIONINTERFACE, "Save moved from {:#x} to {:#x}", old_start, new_start);
           m_saves[i].m_used_blocks.clear();
-          m_saves[i].m_save_data.clear();
+          if (discard_data)
+            m_saves[i].m_save_data.clear();
         }
         if (m_saves[i].m_used_blocks.empty())
         {
@@ -483,6 +494,12 @@ inline void GCMemcardDirectory::SyncSaves()
       INFO_LOG_FMT(EXPANSIONINTERFACE, "Clearing and/or deleting save {:#x}",
                    Common::swap32(m_saves[i].m_gci_header.m_gamecode.data()));
       RecordSave(i, true);
+      // A new save can reuse this slot before disk writes resume.
+      if (m_rollback_tracking && !m_saves[i].m_filename.empty())
+      {
+        m_pending_deletions.push_back(std::move(m_saves[i].m_filename));
+        m_saves[i].m_filename.clear();
+      }
       m_saves[i].m_gci_header.m_gamecode = Memcard::DEntry::UNINITIALIZED_GAMECODE;
       m_saves[i].m_save_data.clear();
       m_saves[i].m_used_blocks.clear();
@@ -612,7 +629,16 @@ void GCMemcardDirectory::FlushToFile()
     return;
   m_last_block = -1;
   m_last_block_data = {};
-  Memcard::DEntry invalid;
+  const auto delete_save = [](const std::string& filename) {
+    const std::string deleted_name = filename + ".deleted";
+    if (File::Exists(deleted_name))
+      File::Delete(deleted_name);
+    File::Rename(filename, deleted_name);
+  };
+  for (const auto& filename : m_pending_deletions)
+    delete_save(filename);
+  m_pending_deletions.clear();
+
   for (Memcard::GCIFile& save : m_saves)
   {
     if (save.m_dirty)
@@ -677,11 +703,7 @@ void GCMemcardDirectory::FlushToFile()
       else if (save.m_filename.length() != 0)
       {
         save.m_dirty = false;
-        std::string& old_name = save.m_filename;
-        std::string deleted_name = old_name + ".deleted";
-        if (File::Exists(deleted_name))
-          File::Delete(deleted_name);
-        File::Rename(old_name, deleted_name);
+        delete_save(save.m_filename);
         save.m_filename.clear();
         save.m_save_data.clear();
         save.m_used_blocks.clear();
