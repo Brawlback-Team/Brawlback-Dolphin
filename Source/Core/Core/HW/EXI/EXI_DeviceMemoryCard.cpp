@@ -3,6 +3,7 @@
 
 #include "Core/HW/EXI/EXI_DeviceMemoryCard.h"
 
+#include <algorithm>
 #include <array>
 #include <functional>
 #include <memory>
@@ -43,10 +44,13 @@ namespace ExpansionInterface
 #define MC_STATUS_ERASEERROR 0x10
 #define MC_STATUS_PROGRAMEERROR 0x08
 #define MC_STATUS_READY 0x01
-#define SIZE_TO_Mb (1024 * 8 * 16)
 
 static const u32 MC_TRANSFER_RATE_READ = 512 * 1024;
 static const auto MC_TRANSFER_RATE_WRITE = static_cast<u32>(96.125f * 1024.0f);
+
+constexpr u32 COMMAND_BYTES = 1;
+constexpr u32 PAGE_PROGRAM_ADDRESS_BYTES = 4;
+constexpr u32 PAGE_PROGRAM_HEADER_SIZE = COMMAND_BYTES + PAGE_PROGRAM_ADDRESS_BYTES;
 
 static Common::EnumMap<CoreTiming::EventType*, MAX_MEMCARD_SLOT> s_et_cmd_done;
 static Common::EnumMap<CoreTiming::EventType*, MAX_MEMCARD_SLOT> s_et_transfer_complete;
@@ -139,7 +143,7 @@ CEXIMemoryCard::CEXIMemoryCard(Core::System& system, const Slot slot, bool gci_f
     SetupRawMemcard(header_data.m_size_mb);
   }
 
-  m_memory_card_size = m_memory_card->GetCardId() * SIZE_TO_Mb;
+  m_memory_card_size = m_memory_card->GetCardId() * Memcard::BYTES_PER_MBIT;
   std::array<u8, 20> header{};
   m_memory_card->Read(0, static_cast<s32>(header.size()), header.data());
   auto& sram = system.GetSRAM();
@@ -274,6 +278,11 @@ void CEXIMemoryCard::CmdDoneLater(u64 cycles)
   core_timing.ScheduleEvent(cycles, s_et_cmd_done[m_card_slot], static_cast<u64>(m_card_slot));
 }
 
+void CEXIMemoryCard::AdvanceAddress(u32 bytes)
+{
+  m_address = (m_address & ~Memcard::SECTOR_MASK) | ((m_address + bytes) & Memcard::SECTOR_MASK);
+}
+
 void CEXIMemoryCard::SetCS(int cs)
 {
   if (cs)  // not-selected to selected
@@ -306,17 +315,23 @@ void CEXIMemoryCard::SetCS(int cs)
       break;
 
     case Command::PageProgram:
-      if (m_position >= 5)
+      if (m_position >= PAGE_PROGRAM_HEADER_SIZE)
       {
-        int count = m_position - 5;
-        int i = 0;
+        u32 bytes_left_to_write = m_position - PAGE_PROGRAM_HEADER_SIZE;
+        u32 offset = 0;
         m_status &= ~MC_STATUS_BUSY;
 
-        while (count--)
+        // The programming buffer and the destination sector wrap independently.
+        while (bytes_left_to_write != 0)
         {
-          m_memory_card->Write(m_address, 1, &(m_programming_buffer[i++]));
-          i &= 127;
-          m_address = (m_address & ~0x1FF) | ((m_address + 1) & 0x1FF);
+          const u32 sector_remaining = Memcard::SECTOR_SIZE - (m_address & Memcard::SECTOR_MASK);
+          const u32 buffer_remaining = Memcard::PROGRAM_BUFFER_SIZE - offset;
+          const u32 length = std::min({bytes_left_to_write, buffer_remaining, sector_remaining});
+
+          m_memory_card->Write(m_address, length, m_programming_buffer.data() + offset);
+          bytes_left_to_write -= length;
+          offset = (offset + length) % Memcard::PROGRAM_BUFFER_SIZE;
+          AdvanceAddress(length);
         }
 
         CmdDoneLater(5000);
@@ -422,7 +437,7 @@ void CEXIMemoryCard::TransferByte(u8& byte)
         // after 9 bytes, we start incrementing the address,
         // but only the sector offset - the pointer wraps around
         if (m_position >= 9)
-          m_address = (m_address & ~0x1FF) | ((m_address + 1) & 0x1FF);
+          AdvanceAddress(1);
       }
       break;
 
@@ -480,8 +495,11 @@ void CEXIMemoryCard::TransferByte(u8& byte)
         break;
       }
 
-      if (m_position >= 5)
-        m_programming_buffer[((m_position - 5) & 0x7F)] = byte;  // wrap around after 128 bytes
+      if (m_position >= PAGE_PROGRAM_HEADER_SIZE)
+      {
+        const u32 payload_offset = m_position - PAGE_PROGRAM_HEADER_SIZE;
+        m_programming_buffer[payload_offset % Memcard::PROGRAM_BUFFER_SIZE] = byte;
+      }
 
       byte = 0xFF;
       break;
@@ -495,6 +513,17 @@ void CEXIMemoryCard::TransferByte(u8& byte)
   DEBUG_LOG_FMT(EXPANSIONINTERFACE, "EXI MEMCARD: < {:02x}", byte);
 }
 
+void CEXIMemoryCard::DoCommandState(PointerWrap& p)
+{
+  p.Do(m_interrupt_switch);
+  p.Do(m_interrupt_set);
+  p.Do(m_command);
+  p.Do(m_status);
+  p.Do(m_position);
+  p.Do(m_programming_buffer);
+  p.Do(m_address);
+}
+
 void CEXIMemoryCard::DoState(PointerWrap& p)
 {
   // for movie sync, we need to save/load memory card contents (and other data) in savestates.
@@ -506,13 +535,7 @@ void CEXIMemoryCard::DoState(PointerWrap& p)
 
   if (storeContents)
   {
-    p.Do(m_interrupt_switch);
-    p.Do(m_interrupt_set);
-    p.Do(m_command);
-    p.Do(m_status);
-    p.Do(m_position);
-    p.Do(m_programming_buffer);
-    p.Do(m_address);
+    DoCommandState(p);
     m_memory_card->DoState(p);
     p.Do(m_card_slot);
   }

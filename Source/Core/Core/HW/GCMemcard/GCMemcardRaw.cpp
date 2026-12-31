@@ -32,9 +32,6 @@
 #include "Core/HW/Sram.h"
 #include "Core/System.h"
 
-#define SIZE_TO_Mb (1024 * 8 * 16)
-#define MC_HDR_SIZE 0xA000
-
 MemoryCard::MemoryCard(std::string filename, ExpansionInterface::Slot card_slot, u16 size_mbits)
     : MemoryCardBase(card_slot, size_mbits), m_filename(std::move(filename))
 {
@@ -43,7 +40,7 @@ MemoryCard::MemoryCard(std::string filename, ExpansionInterface::Slot card_slot,
   {
     // Measure size of the existing memcard file.
     m_memory_card_size = (u32)file.GetSize();
-    m_nintendo_card_id = m_memory_card_size / SIZE_TO_Mb;
+    m_nintendo_card_id = m_memory_card_size / Memcard::BYTES_PER_MBIT;
     m_memcard_data = std::make_unique<u8[]>(m_memory_card_size);
     memset(&m_memcard_data[0], 0xFF, m_memory_card_size);
 
@@ -54,11 +51,11 @@ MemoryCard::MemoryCard(std::string filename, ExpansionInterface::Slot card_slot,
   {
     // Create a new 128Mb memcard
     m_nintendo_card_id = size_mbits;
-    m_memory_card_size = size_mbits * SIZE_TO_Mb;
+    m_memory_card_size = size_mbits * Memcard::BYTES_PER_MBIT;
 
     m_memcard_data = std::make_unique<u8[]>(m_memory_card_size);
 
-    // Fills in the first 5 blocks (MC_HDR_SIZE bytes)
+    // Format the system area before erasing the remaining data blocks.
     const auto& sram = Core::System::GetInstance().GetSRAM();
     const CardFlashId& flash_id = sram.settings_ex.flash_id[Memcard::SLOT_A];
     const bool shift_jis = m_filename.contains(".JAP.raw");
@@ -70,7 +67,8 @@ MemoryCard::MemoryCard(std::string filename, ExpansionInterface::Slot card_slot,
                                sram_language, format_time);
 
     // Fills in the remaining blocks
-    memset(&m_memcard_data[MC_HDR_SIZE], 0xFF, m_memory_card_size - MC_HDR_SIZE);
+    const size_t remaining_size = m_memory_card_size - Memcard::SYSTEM_AREA_SIZE;
+    memset(&m_memcard_data[Memcard::SYSTEM_AREA_SIZE], 0xFF, remaining_size);
 
     INFO_LOG_FMT(EXPANSIONINTERFACE, "No memory card found. A new one was created instead.");
   }

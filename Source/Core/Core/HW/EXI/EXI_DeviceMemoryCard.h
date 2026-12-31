@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "Core/HW/EXI/EXI_Device.h"
+#include "Core/HW/GCMemcard/GCMemcard.h"
 
 class MemoryCardBase;
 class PointerWrap;
@@ -21,10 +22,6 @@ class System;
 namespace CoreTiming
 {
 class CoreTimingManager;
-}
-namespace Memcard
-{
-struct HeaderData;
 }
 namespace Movie
 {
@@ -65,6 +62,8 @@ public:
   GetGCIFolderPath(Slot card_slot, AllowMovieFolder allow_movie_folder, Movie::MovieManager& movie);
 
 private:
+  void DoCommandState(PointerWrap& p);
+  void AdvanceAddress(u32 bytes);
   void SetupGciFolder(const Memcard::HeaderData& header_data);
   void SetupRawMemcard(u16 size_mb);
   static void EventCompleteFindInstance(Core::System& system, u64 userdata,
@@ -113,10 +112,10 @@ private:
   Command m_command;
   int m_status;
   u32 m_position;
-  std::array<u8, 128> m_programming_buffer;
+  std::array<u8, Memcard::PROGRAM_BUFFER_SIZE> m_programming_buffer;
   //! memory card parameters
   unsigned int m_card_id;
-  unsigned int m_address;
+  unsigned int m_address = 0;
   u32 m_memory_card_size;
   std::unique_ptr<MemoryCardBase> m_memory_card;
 
