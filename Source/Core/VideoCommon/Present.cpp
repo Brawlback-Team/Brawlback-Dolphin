@@ -136,6 +136,15 @@ bool Presenter::Initialize()
 
   if (!g_gfx->IsHeadless())
   {
+    // Qt can enter fullscreen before the backend exists. Apply the current window state
+    // on the video thread before the first present, without waiting for a focus change.
+    if (g_ActiveConfig.ExclusiveFullscreenEnabled() && Host_RendererIsFullscreen() &&
+        Host_RendererHasFocus() && !g_gfx->IsFullscreen())
+    {
+      INFO_LOG_FMT(VIDEO, "Fullscreen boot: requesting exclusive mode before first present");
+      g_gfx->SetFullscreen(true);
+    }
+
     SetBackbuffer(g_gfx->GetSurfaceInfo());
 
     m_post_processor = std::make_unique<VideoCommon::PostProcessing>();
