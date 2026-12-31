@@ -69,7 +69,7 @@ public:
   // Orca rollback: rollback snapshots keep no NAND contents. Each records a journal mark instead
   // (DoState), and loading one undoes every NAND change journaled after its mark. Journaling starts
   // with the first snapshot. The snapshot ring forgets changes older than its oldest snapshot.
-  void DoStorageRollbackState(PointerWrap& p) override;
+  void DoRollbackStorageState(PointerWrap& p) override;
   u64 LastRollbackMark() const override { return m_journal_mark; }
   void TrimRollbackHistory(u64 mark) override;
   void StopRollbackTracking() override;

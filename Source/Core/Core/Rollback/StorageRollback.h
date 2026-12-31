@@ -38,7 +38,7 @@ public:
   // The device serializes its journal position inside DoState, before reopening dependent
   // handles on load. Measuring, retrying a save, or immediately reserializing a restored
   // snapshot must not advance the mark. Replaying the same changes must yield the same marks.
-  virtual void DoStorageRollbackState(PointerWrap& p) = 0;
+  virtual void DoRollbackStorageState(PointerWrap& p) = 0;
 
   // Position of the most recent save or restore. Marks are local to this participant and
   // nondecreasing on a forward timeline. A rewind discards the abandoned future.
