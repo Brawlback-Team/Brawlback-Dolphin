@@ -319,6 +319,61 @@ s32 GCMemcardDirectory::Read(u32 src_address, s32 length, u8* dest_address)
   return copied;
 }
 
+void GCMemcardDirectory::BeginInterval(Undo& undo)
+{
+  undo.save_count = m_saves.size();
+  m_undo = &undo;
+}
+
+void GCMemcardDirectory::RecordSave(size_t index, bool discard, int data_block)
+{
+  // Newly created saves disappear when the original directory length is restored.
+  if (!m_undo || index >= m_undo->save_count)
+    return;
+  auto& save = m_saves[index];
+  auto [it, inserted] = m_undo->saves.try_emplace(index);
+  auto& original = it->second;
+  if (inserted)
+  {
+    original.header = save.m_gci_header;
+    original.used_blocks = save.m_used_blocks;
+    original.dirty = save.m_dirty;
+    original.loaded = !save.m_save_data.empty();
+  }
+  if (original.discarded || !original.loaded)
+    return;
+  // A move or deletion clears the whole vector. Keep its allocation and patch any
+  // blocks already overwritten in this interval when rewinding.
+  if (discard)
+    original.discarded.emplace(std::move(save.m_save_data));
+  else if (data_block >= 0 && static_cast<size_t>(data_block) < save.m_save_data.size())
+    original.blocks.try_emplace(data_block, save.m_save_data[data_block]);
+}
+
+void GCMemcardDirectory::RestoreInterval(Undo& undo)
+{
+  std::lock_guard lock(m_write_mutex);
+  EndInterval();
+  m_last_block = -1;
+  m_last_block_data = {};
+  for (const auto& [block, original] : undo.system_blocks)
+    std::ranges::copy(original.m_block, GetSystemBlock(block).begin());
+  m_saves.resize(undo.save_count);
+  for (auto& [index, original] : undo.saves)
+  {
+    auto& save = m_saves[index];
+    save.m_gci_header = original.header;
+    save.m_used_blocks = std::move(original.used_blocks);
+    save.m_dirty = original.dirty;
+    if (!original.loaded)
+      save.m_save_data.clear();
+    else if (original.discarded)
+      save.m_save_data = std::move(*original.discarded);
+    for (const auto& [block, contents] : original.blocks)
+      save.m_save_data[block] = contents;
+  }
+}
+
 s32 GCMemcardDirectory::Write(u32 dest_address, s32 length, const u8* src_address)
 {
   std::lock_guard lock(m_write_mutex);
@@ -395,11 +450,12 @@ inline void GCMemcardDirectory::SyncSaves()
       if (added || memcmp((u8*)&(m_saves[i].m_gci_header), (u8*)&(current->m_dir_entries[i]),
                           Memcard::DENTRY_SIZE))
       {
-        m_saves[i].m_dirty = true;
         const u32 gamecode = Common::swap32(m_saves[i].m_gci_header.m_gamecode.data());
         const u32 new_gamecode = Common::swap32(current->m_dir_entries[i].m_gamecode.data());
         const u32 old_start = m_saves[i].m_gci_header.m_first_block;
         const u32 new_start = current->m_dir_entries[i].m_first_block;
+        RecordSave(i, old_start != new_start);
+        m_saves[i].m_dirty = true;
 
         if ((gamecode != 0xFFFFFFFF) && (gamecode != new_gamecode))
         {
@@ -426,6 +482,7 @@ inline void GCMemcardDirectory::SyncSaves()
     {
       INFO_LOG_FMT(EXPANSIONINTERFACE, "Clearing and/or deleting save {:#x}",
                    Common::swap32(m_saves[i].m_gci_header.m_gamecode.data()));
+      RecordSave(i, true);
       m_saves[i].m_gci_header.m_gamecode = Memcard::DEntry::UNINITIALIZED_GAMECODE;
       m_saves[i].m_save_data.clear();
       m_saves[i].m_used_blocks.clear();
@@ -433,7 +490,7 @@ inline void GCMemcardDirectory::SyncSaves()
     }
   }
 }
-std::span<u8> GCMemcardDirectory::GetBlock(u32 block, bool writing)
+std::span<u8> GCMemcardDirectory::GetSystemBlock(u32 block)
 {
   switch (static_cast<Memcard::SystemBlock>(block))
   {
@@ -448,7 +505,22 @@ std::span<u8> GCMemcardDirectory::GetBlock(u32 block, bool writing)
   case Memcard::SystemBlock::BlockAllocationTableB:
     return Common::AsWritableU8Span(m_bat2);
   default:
-    break;
+    return {};
+  }
+}
+
+std::span<u8> GCMemcardDirectory::GetBlock(u32 block, bool writing)
+{
+  if (block < Memcard::MC_FST_BLOCKS)
+  {
+    const auto data = GetSystemBlock(block);
+    if (writing && m_undo)
+    {
+      auto [it, inserted] = m_undo->system_blocks.try_emplace(block);
+      if (inserted)
+        std::ranges::copy(data, it->second.m_block.begin());
+    }
+    return data;
   }
 
   // A cached read cannot skip marking the save dirty on the next write.
@@ -479,6 +551,7 @@ std::span<u8> GCMemcardDirectory::GetBlock(u32 block, bool writing)
 
         if (writing)
         {
+          RecordSave(i, false, idx);
           m_saves[i].m_dirty = true;
         }
 
@@ -534,6 +607,9 @@ bool GCMemcardDirectory::SetUsedBlocks(int save_index)
 void GCMemcardDirectory::FlushToFile()
 {
   std::unique_lock l(m_write_mutex);
+  // Persist only after rollback tracking stops and the current timeline is final.
+  if (m_rollback_tracking || !Config::Get(Config::SESSION_SAVE_DATA_WRITABLE))
+    return;
   m_last_block = -1;
   m_last_block_data = {};
   Memcard::DEntry invalid;
@@ -632,6 +708,14 @@ void GCMemcardDirectory::FlushToFile()
     hdrfile.WriteBytes(data.data(), data.size());
   }
 #endif
+}
+
+void GCMemcardDirectory::SetRollbackTracking(bool active)
+{
+  std::unique_lock lock(m_write_mutex);
+  m_rollback_tracking = active;
+  if (!active)
+    m_flush_trigger.Set();
 }
 
 void GCMemcardDirectory::DoState(PointerWrap& p)

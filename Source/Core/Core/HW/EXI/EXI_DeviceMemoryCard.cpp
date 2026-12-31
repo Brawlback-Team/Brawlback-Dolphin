@@ -33,6 +33,7 @@
 #include "Core/HW/Sram.h"
 #include "Core/HW/SystemTimers.h"
 #include "Core/Movie.h"
+#include "Core/Rollback/Rollback.h"
 #include "Core/System.h"
 #include "DiscIO/Enums.h"
 
@@ -215,8 +216,10 @@ void CEXIMemoryCard::SetupGciFolder(const Memcard::HeaderData& header_data)
     }
   }
 
-  m_memory_card = std::make_unique<GCMemcardDirectory>(dir_path + DIR_SEP, m_card_slot, header_data,
-                                                       current_game_id);
+  auto folder = std::make_unique<GCMemcardDirectory>(dir_path + DIR_SEP, m_card_slot, header_data,
+                                                     current_game_id);
+  m_folder = folder.get();
+  m_memory_card = std::move(folder);
 }
 
 void CEXIMemoryCard::SetupRawMemcard(u16 size_mb)
@@ -239,6 +242,15 @@ void CEXIMemoryCard::SetupRawMemcard(u16 size_mb)
 
 CEXIMemoryCard::~CEXIMemoryCard()
 {
+  // Detaching before the ring resets must preserve writes older than the rollback window.
+  // Undo the still-rewindable changes before the backend performs its final flush.
+  if (m_rollback_tracking)
+  {
+    RewindJournal(m_journal_floor);
+    if (!m_rollback_error)
+      StopRollbackTracking();
+  }
+
   auto& core_timing = m_system.GetCoreTiming();
   core_timing.RemoveEvent(s_et_cmd_done[m_card_slot]);
   core_timing.RemoveEvent(s_et_transfer_complete[m_card_slot]);
@@ -296,7 +308,9 @@ void CEXIMemoryCard::SetCS(int cs)
     case Command::SectorErase:
       if (m_position > 2)
       {
-        m_memory_card->ClearBlock(m_address & (m_memory_card_size - 1));
+        const u32 address = m_address & (m_memory_card_size - 1);
+        JournalBeforeWrite(address, Memcard::BLOCK_SIZE);
+        m_memory_card->ClearBlock(address);
         m_status |= MC_STATUS_BUSY;
         m_status &= ~MC_STATUS_READY;
 
@@ -309,6 +323,7 @@ void CEXIMemoryCard::SetCS(int cs)
     case Command::ChipErase:
       if (m_position > 2)
       {
+        JournalBeforeWrite(0, m_memory_card_size);
         m_memory_card->ClearAll();
         m_status &= ~MC_STATUS_BUSY;
       }
@@ -320,6 +335,10 @@ void CEXIMemoryCard::SetCS(int cs)
         u32 bytes_left_to_write = m_position - PAGE_PROGRAM_HEADER_SIZE;
         u32 offset = 0;
         m_status &= ~MC_STATUS_BUSY;
+
+        // Programming wraps within a single sector, so only one block can change.
+        if (bytes_left_to_write != 0)
+          JournalBeforeWrite(m_address & ~Memcard::SECTOR_MASK, Memcard::SECTOR_SIZE);
 
         // The programming buffer and the destination sector wrap independently.
         while (bytes_left_to_write != 0)
@@ -513,6 +532,108 @@ void CEXIMemoryCard::TransferByte(u8& byte)
   DEBUG_LOG_FMT(EXPANSIONINTERFACE, "EXI MEMCARD: < {:02x}", byte);
 }
 
+void CEXIMemoryCard::JournalBeforeWrite(u32 address, u32 size)
+{
+  if (!m_rollback_tracking || size == 0)
+    return;
+
+  if (m_folder)
+  {
+    if (m_journal_next != m_rollback_mark)
+      return;
+    auto undo = std::make_unique<GCMemcardDirectory::Undo>();
+    m_folder->BeginInterval(*undo);
+    m_journal.push_back({m_journal_next++, 0, {}, std::move(undo)});
+    return;
+  }
+
+  const u64 end = std::min<u64>(static_cast<u64>(address) + size, m_memory_card_size);
+  // DMA can span several blocks. Capture each affected block only once.
+  for (u64 block = address / Memcard::BLOCK_SIZE; block * Memcard::BLOCK_SIZE < end; ++block)
+  {
+    const u32 start = static_cast<u32>(block * Memcard::BLOCK_SIZE);
+    if (!m_journal_blocks.insert(start).second)
+      continue;
+    std::vector<u8> contents(Memcard::BLOCK_SIZE);
+    if (m_memory_card->Read(start, Memcard::BLOCK_SIZE, contents.data()) != Memcard::BLOCK_SIZE)
+    {
+      m_rollback_error = true;
+      return;
+    }
+    m_journal.push_back({m_journal_next++, start, std::move(contents), nullptr});
+  }
+}
+
+void CEXIMemoryCard::DoRollbackStorageState(PointerWrap& p)
+{
+  u64 mark = p.IsWriteMode() ? m_journal_next : m_rollback_mark;
+  p.Do(mark);
+  if (p.IsReadMode())
+  {
+    RewindJournal(mark);
+    return;
+  }
+  if (!p.IsWriteMode())
+  {
+    return;
+  }
+
+  if (!m_rollback_tracking)
+  {
+    m_memory_card->SetRollbackTracking(true);
+    m_journal_floor = mark;
+    m_rollback_tracking = true;
+  }
+  if (m_folder)
+    m_folder->EndInterval();
+  m_rollback_mark = mark;
+  m_journal_blocks.clear();
+}
+
+void CEXIMemoryCard::RewindJournal(u64 mark)
+{
+  if (!m_rollback_tracking || mark < m_journal_floor || mark > m_journal_next)
+  {
+    m_rollback_error = true;
+    return;
+  }
+  while (!m_journal.empty() && m_journal.back().sequence >= mark)
+  {
+    JournalEntry& entry = m_journal.back();
+    if (m_folder)
+    {
+      m_folder->RestoreInterval(*entry.folder);
+    }
+    else if (m_memory_card->Write(entry.address, static_cast<s32>(entry.contents.size()),
+                                  entry.contents.data()) != static_cast<s32>(entry.contents.size()))
+    {
+      m_rollback_error = true;
+    }
+    m_journal.pop_back();
+  }
+  m_journal_next = mark;
+  m_rollback_mark = mark;
+  m_journal_blocks.clear();
+}
+
+void CEXIMemoryCard::TrimRollbackHistory(u64 oldest_mark)
+{
+  m_journal_floor = std::max(m_journal_floor, oldest_mark);
+  while (!m_journal.empty() && m_journal.front().sequence < oldest_mark)
+    m_journal.pop_front();
+}
+
+void CEXIMemoryCard::StopRollbackTracking()
+{
+  if (m_folder)
+    m_folder->EndInterval();
+  if (m_rollback_tracking)
+    m_memory_card->SetRollbackTracking(false);
+  m_rollback_tracking = false;
+  m_journal.clear();
+  m_journal_blocks.clear();
+}
+
 void CEXIMemoryCard::DoCommandState(PointerWrap& p)
 {
   p.Do(m_interrupt_switch);
@@ -526,6 +647,13 @@ void CEXIMemoryCard::DoCommandState(PointerWrap& p)
 
 void CEXIMemoryCard::DoState(PointerWrap& p)
 {
+  if (Rollback::InSnapshotDoState())
+  {
+    DoCommandState(p);
+    DoRollbackStorageState(p);
+    return;
+  }
+
   // for movie sync, we need to save/load memory card contents (and other data) in savestates.
   // otherwise, we'll assume the user wants to keep their memcards and saves separate,
   // unless we're loading (in which case we let the savestate contents decide, in order to stay
@@ -564,6 +692,7 @@ void CEXIMemoryCard::DMARead(u32 addr, u32 size)
 void CEXIMemoryCard::DMAWrite(u32 addr, u32 size)
 {
   auto& memory = m_system.GetMemory();
+  JournalBeforeWrite(m_address, size);
   m_memory_card->Write(m_address, size, memory.GetPointerForRangeReadOnly(addr, size));
 
   if (((m_address + size) % Memcard::BLOCK_SIZE) == 0)

@@ -34,6 +34,11 @@ constexpr std::array STORAGE_IDS{
   StorageId::WiiNand,
   StorageId::GCNMemCardA,
   StorageId::GCNMemCardB,
+  // TODO: add support for other EXI devices that may require rollback.
+  // To my knowledge, this will probably only be the Triforce baseboard
+  // which supports Mario Kart Arcade GP DX and F-Zero AX.
+  //
+  // StorageId::TriforceBaseboard,
 };
 
 class StorageRollback

@@ -5,20 +5,50 @@
 
 #include <fmt/format.h>
 
+#include "Core/HW/EXI/EXI.h"
+#include "Core/HW/EXI/EXI_DeviceMemoryCard.h"
 #include "Core/IOS/FS/HostBackend/FS.h"
 #include "Core/IOS/IOS.h"
 #include "Core/System.h"
 
 namespace Rollback
 {
+namespace
+{
+StorageRollback* GetWiiNand(Core::System& system)
+{
+  auto* ios = system.GetIOS();
+  if (!ios)
+    return nullptr;
+
+  return static_cast<IOS::HLE::FS::HostFileSystem*>(ios->GetFS().get());
+}
+
+StorageRollback* GetGCNMemCard(Core::System& system, ExpansionInterface::Slot slot)
+{
+  using ExpansionInterface::EXIDeviceType;
+
+  auto& exi = system.GetExpansionInterface();
+  if (!exi.GetChannel(ExpansionInterface::SlotToEXIChannel(slot)))
+    return nullptr;
+
+  auto* device = exi.GetDevice(slot);
+  if (!device || (device->m_device_type != EXIDeviceType::MemoryCard &&
+                  device->m_device_type != EXIDeviceType::MemoryCardFolder))
+    return nullptr;
+
+  return static_cast<ExpansionInterface::CEXIMemoryCard*>(device);
+}
+}  // namespace
+
 StorageParticipants GetStorageParticipants(Core::System& system)
 {
+  using ExpansionInterface::Slot;
+
   StorageParticipants participants{};
-  if (IOS::HLE::EmulationKernel* ios = system.GetIOS())
-  {
-    participants[StorageId::WiiNand] =
-        static_cast<IOS::HLE::FS::HostFileSystem*>(ios->GetFS().get());
-  }
+  participants[StorageId::WiiNand] = GetWiiNand(system);
+  participants[StorageId::GCNMemCardA] = GetGCNMemCard(system, Slot::A);
+  participants[StorageId::GCNMemCardB] = GetGCNMemCard(system, Slot::B);
   return participants;
 }
 

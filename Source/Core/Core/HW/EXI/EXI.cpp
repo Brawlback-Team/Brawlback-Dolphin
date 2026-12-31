@@ -21,6 +21,7 @@
 #include "Core/HW/Sram.h"
 #include "Core/HW/SystemTimers.h"
 #include "Core/Movie.h"
+#include "Core/Rollback/GekkoRollback.h"
 #include "Core/System.h"
 
 #include "DiscIO/Enums.h"
@@ -200,6 +201,10 @@ void ExpansionInterfaceManager::RegisterMMIO(MMIO::Mapping* mmio, u32 base)
 void ExpansionInterfaceManager::ChangeDeviceCallback(Core::System& system, u64 userdata,
                                                      s64 cycles_late)
 {
+  // A session may have started since the change was queued.
+  if (Rollback::IsGekkoSessionActive())
+    return;
+
   u8 channel = (u8)(userdata >> 32);
   u8 type = (u8)(userdata >> 16);
   u8 num = (u8)userdata;
@@ -217,6 +222,10 @@ void ExpansionInterfaceManager::ChangeDevice(Slot slot, EXIDeviceType device_typ
 void ExpansionInterfaceManager::ChangeDevice(u8 channel, u8 device_num, EXIDeviceType device_type,
                                              CoreTiming::FromThread from_thread)
 {
+  // Keep EXI devices fixed for the duration of a rollback session.
+  if (Rollback::IsGekkoSessionActive())
+    return;
+
   // Let the hardware see no device for 1 second
   auto& core_timing = m_system.GetCoreTiming();
   core_timing.ScheduleEvent(0, m_event_type_change_device,

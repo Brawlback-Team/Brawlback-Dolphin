@@ -3,12 +3,9 @@
 
 #include <algorithm>
 #include <array>
-#include <climits>
 #include <cstddef>
-#include <initializer_list>
 #include <numeric>
 #include <optional>
-#include <span>
 #include <string>
 
 #include <gtest/gtest.h>
@@ -28,25 +25,21 @@
 #include "DiscIO/Enums.h"
 #include "UICommon/UICommon.h"
 
+#include "MemoryCardTestUtils.h"
+
 namespace
 {
+using namespace MemoryCardTestUtils;
 using ExpansionInterface::CEXIMemoryCard;
 using ExpansionInterface::Slot;
 
-// The first free block follows the header, two directories and two allocation tables.
-constexpr u32 SAVE_START = Memcard::SYSTEM_AREA_SIZE;
 constexpr u32 SECOND_DIRECTORY =
     static_cast<u32>(Memcard::SystemBlock::DirectoryB) * Memcard::BLOCK_SIZE;
 constexpr u32 DIRECTORY_TRAILER = SECOND_DIRECTORY + offsetof(Memcard::Directory, m_padding);
-constexpr u8 ERASED = 0xff;
 
 class MemoryCardTest : public testing::Test
 {
 protected:
-  static constexpr u8 FIRST_BYTE = 0x12;
-  static constexpr u8 NEXT_BYTE = 0x34;
-  static constexpr u8 EXTRA_BYTE = 0xab;
-
   void SetUp() override
   {
     ASSERT_FALSE(m_profile.empty());
@@ -78,63 +71,11 @@ protected:
     File::DeleteDirRecursively(m_profile);
   }
 
-  // Send the card's wire commands through EXI, including the two-byte sector number.
-  static constexpr u8 READ_ARRAY = 0x52;
-  static constexpr u8 ERASE_BLOCK = 0xf1;
-  static constexpr u8 PAGE_PROGRAM = 0xf2;
-
-  // Single-byte EXI transfers use the high byte of the 32-bit register.
-  static constexpr u32 EXI_BYTE_SHIFT = 24;
-
-  void SendByte(u8 byte) { m_card->ImmWrite(static_cast<u32>(byte) << EXI_BYTE_SHIFT, 1); }
-
-  void SendBytes(std::span<const u8> bytes)
-  {
-    for (u8 byte : bytes)
-      SendByte(byte);
-  }
-
-  void SendBytes(std::initializer_list<u8> bytes) { SendBytes(std::span{bytes}); }
-
-  void Begin(u8 command, u32 address)
+  CEXIMemoryCard* Card()
   {
     if (!m_card)
       m_card.emplace(m_system, Slot::A, false, m_header);
-    m_card->SetCS(1);
-    const u32 sector = address / Memcard::SECTOR_SIZE;
-    const u8 sector_high = static_cast<u8>(sector >> CHAR_BIT);
-    const u8 sector_low = static_cast<u8>(sector);
-    SendBytes({command, sector_high, sector_low});
-    if (command != ERASE_BLOCK)
-    {
-      // The remaining bytes select a page within the sector and a byte within the page.
-      const u32 offset = address % Memcard::SECTOR_SIZE;
-      const u8 page = static_cast<u8>(offset / Memcard::PROGRAM_BUFFER_SIZE);
-      const u8 byte = static_cast<u8>(offset % Memcard::PROGRAM_BUFFER_SIZE);
-      SendBytes({page, byte});
-    }
-  }
-
-  void Program(u32 address, std::span<const u8> bytes)
-  {
-    Begin(PAGE_PROGRAM, address);
-    SendBytes(bytes);
-    m_card->SetCS(0);
-  }
-
-  void EraseBlock(u32 address)
-  {
-    Begin(ERASE_BLOCK, address);
-    m_card->SetCS(0);
-  }
-
-  u8 Read(u32 address)
-  {
-    Begin(READ_ARRAY, address);
-    m_card->ImmRead(4);  // Four dummy bytes precede the requested data.
-    const u8 value = static_cast<u8>(m_card->ImmRead(1) >> EXI_BYTE_SHIFT);
-    m_card->SetCS(0);
-    return value;
+    return &*m_card;
   }
 
   void CreateSingleBlockSave()
@@ -158,11 +99,11 @@ protected:
 TEST_F(MemoryCardTest, ProgramWrapsWithinSector)
 {
   constexpr u32 next_sector = SAVE_START + Memcard::SECTOR_SIZE;
-  Program(next_sector - 1, std::array{FIRST_BYTE, NEXT_BYTE});
+  Program(Card(), {FIRST_BYTE, NEXT_BYTE}, next_sector - 1);
 
-  EXPECT_EQ(Read(next_sector - 1), FIRST_BYTE);
-  EXPECT_EQ(Read(SAVE_START), NEXT_BYTE);
-  EXPECT_EQ(Read(next_sector), ERASED);
+  EXPECT_EQ(ReadByte(Card(), next_sector - 1), FIRST_BYTE);
+  EXPECT_EQ(ReadByte(Card(), SAVE_START), NEXT_BYTE);
+  EXPECT_EQ(ReadByte(Card(), next_sector), ERASED);
 }
 
 TEST_F(MemoryCardTest, ProgramBufferWrapsIndependentlyOfDestination)
@@ -172,23 +113,23 @@ TEST_F(MemoryCardTest, ProgramBufferWrapsIndependentlyOfDestination)
   std::iota(bytes.begin(), bytes.end(), 0);
   // The extra byte overwrites the first buffered byte before the card commits the write.
   bytes.back() = EXTRA_BYTE;
-  Program(SAVE_START, bytes);
+  Program(Card(), bytes, SAVE_START);
 
-  EXPECT_EQ(Read(SAVE_START), EXTRA_BYTE);
-  EXPECT_EQ(Read(SAVE_START + 1), 1);
-  EXPECT_EQ(Read(next_page - 1), Memcard::PROGRAM_BUFFER_SIZE - 1);
-  EXPECT_EQ(Read(next_page), EXTRA_BYTE);
+  EXPECT_EQ(ReadByte(Card(), SAVE_START), EXTRA_BYTE);
+  EXPECT_EQ(ReadByte(Card(), SAVE_START + 1), 1);
+  EXPECT_EQ(ReadByte(Card(), next_page - 1), Memcard::PROGRAM_BUFFER_SIZE - 1);
+  EXPECT_EQ(ReadByte(Card(), next_page), EXTRA_BYTE);
 }
 
 TEST_F(MemoryCardTest, EraseLeavesNextBlockIntact)
 {
   constexpr u32 next_block = SAVE_START + Memcard::BLOCK_SIZE;
-  Program(SAVE_START, std::array{FIRST_BYTE});
-  Program(next_block, std::array{NEXT_BYTE});
-  EraseBlock(SAVE_START);
+  Program(Card(), {FIRST_BYTE}, SAVE_START);
+  Program(Card(), {NEXT_BYTE}, next_block);
+  EraseBlock(Card());
 
-  EXPECT_EQ(Read(SAVE_START), ERASED);
-  EXPECT_EQ(Read(next_block), NEXT_BYTE);
+  EXPECT_EQ(ReadByte(Card(), SAVE_START), ERASED);
+  EXPECT_EQ(ReadByte(Card(), next_block), NEXT_BYTE);
 }
 
 TEST_F(MemoryCardTest, DirectoryWriteContinuesIntoNextBlock)

@@ -16,7 +16,10 @@
 #include "Core/Core.h"
 #include "Core/DSPEmulator.h"
 #include "Core/HW/DSP.h"
+#include "Core/HW/EXI/EXI.h"
+#include "Core/HW/EXI/EXI_Device.h"
 #include "Core/HW/HW.h"
+#include "Core/HW/Memmap.h"
 #include "Core/IOS/FS/FileSystem.h"
 #include "Core/IOS/FS/HostBackend/FS.h"
 #include "Core/IOS/IOS.h"
@@ -25,6 +28,7 @@
 #include "Core/Rollback/StorageRollback.h"
 #include "Core/System.h"
 #include "Core/WiiRoot.h"
+#include "StorageRollbackTestBase.h"
 #include "UICommon/UICommon.h"
 #include "VideoCommon/VideoBackendBase.h"
 
@@ -132,67 +136,8 @@ TEST_F(StorageRollbackFileSystemTest, RemovesFilesCreatedAfterSnapshot)
   EXPECT_FALSE(m_fs->GetMetadata(0, 0, "/tmp/new").has_value());
 }
 
-// Exercise device discovery and the real snapshot ring without a disc or render window.
-class StorageRollbackTest : public testing::Test
+class StorageRollbackTest : public StorageRollbackTestBase
 {
-protected:
-  void SetUp() override
-  {
-    ASSERT_FALSE(m_profile.empty());
-    UICommon::SetUserDirectory(m_profile);
-    UICommon::Init();
-    Config::SetCurrent(Config::MAIN_CPU_THREAD, false);
-    Config::SetCurrent(Config::MAIN_CPU_CORE, PowerPC::CPUCore::Interpreter);
-    Config::SetCurrent(Config::MAIN_DSP_HLE, true);
-    Config::SetCurrent(Config::MAIN_AUDIO_BACKEND, std::string(BACKEND_NULLSOUND));
-    Config::SetCurrent(Config::MAIN_GFX_BACKEND, std::string("Null"));
-    m_system.SetIsWii(true);
-    m_system.Initialize();
-    Core::DeclareAsCPUThread();
-    Core::InitializeWiiRoot(false);
-    AudioCommon::InitSoundStream(m_system);
-    HW::Init(m_system, nullptr);
-    const WindowSystemInfo wsi;
-    VideoBackendBase::PopulateBackendInfo(wsi);
-    m_video_initialized = g_video_backend->Initialize(wsi);
-    ASSERT_TRUE(m_video_initialized);
-    ASSERT_TRUE(m_system.GetDSP().GetDSPEmulator()->Initialize(true, false));
-    m_fs = m_system.GetIOS()->GetFS().get();
-  }
-
-  void TearDown() override
-  {
-    if (m_profile.empty())
-      return;
-
-    m_ring.Reset(m_system);
-    if (m_video_initialized)
-      g_video_backend->Shutdown();
-    HW::Shutdown(m_system);
-    AudioCommon::ShutdownSoundStream(m_system);
-    Core::ShutdownWiiRoot();
-    Core::UndeclareAsCPUThread();
-    m_system.SetIsWii(m_was_wii);
-    UICommon::Shutdown();
-    File::DeleteDirRecursively(m_profile);
-  }
-
-  auto Save(s64 frame)
-  {
-    m_ring.Save(m_system, frame);
-    return m_ring.StorageMarksForFrame(frame);
-  }
-
-  bool Load(s64 frame) { return m_ring.Load(m_system, frame); }
-
-  Core::System& m_system = Core::System::GetInstance();
-  Rollback::SnapshotRing m_ring{2};
-  FileSystem* m_fs = nullptr;
-
-private:
-  const std::string m_profile = File::CreateTempDir();
-  const bool m_was_wii = m_system.IsWii();
-  bool m_video_initialized = false;
 };
 
 TEST_F(StorageRollbackTest, DistinguishesInitialMarkFromAbsentCard)
@@ -239,4 +184,5 @@ TEST_F(StorageRollbackTest, ReplayingRenameReproducesMarks)
   ASSERT_TRUE(Load(1));
   EXPECT_TRUE(m_fs->GetMetadata(0, 0, "/tmp/kept").has_value());
 }
+
 }  // namespace
