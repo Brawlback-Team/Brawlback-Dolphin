@@ -52,6 +52,7 @@ public:
     struct Save
     {
       Memcard::DEntry header;
+      std::string filename;
       std::vector<u16> used_blocks;
       bool dirty;
       bool loaded;
@@ -59,6 +60,7 @@ public:
       std::optional<std::vector<Memcard::GCMBlock>> discarded;
     };
     size_t save_count;
+    size_t pending_deletion_count;
     std::map<u32, Memcard::GCMBlock> system_blocks;
     std::map<size_t, Save> saves;
   };
@@ -86,6 +88,7 @@ private:
   Memcard::BlockAlloc m_bat1;
   Memcard::BlockAlloc m_bat2;
   std::vector<Memcard::GCIFile> m_saves;
+  std::vector<std::string> m_pending_deletions;
 
   std::string m_save_directory;
   Common::Event m_flush_trigger;
