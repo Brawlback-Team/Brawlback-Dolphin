@@ -23,6 +23,7 @@ public:
   virtual void ClearBlock(u32 address) = 0;
   virtual void ClearAll() = 0;
   virtual void DoState(PointerWrap& p) = 0;
+  virtual void SetRollbackTracking(bool active) = 0;
   u32 GetCardId() const { return m_nintendo_card_id; }
 
 protected:

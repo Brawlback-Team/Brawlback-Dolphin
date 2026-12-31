@@ -114,6 +114,19 @@ void MemoryCard::FlushThread()
       }
     }
 
+    // Freeze the eligible card image before releasing the lock for disk I/O.
+    {
+      std::lock_guard lock(m_flush_mutex);
+      if (m_rollback_tracking)
+      {
+        MakeDirty();
+        if (do_exit)
+          return;
+        continue;
+      }
+      memcpy(m_flush_buffer.get(), m_memcard_data.get(), m_memory_card_size);
+    }
+
     // Opening the file is purposefully done each iteration to ensure the
     // file doesn't disappear out from under us after the first check.
     File::IOFile file(m_filename, "r+b");
@@ -144,10 +157,6 @@ void MemoryCard::FlushThread()
       return;
     }
 
-    {
-      std::unique_lock l(m_flush_mutex);
-      memcpy(&m_flush_buffer[0], &m_memcard_data[0], m_memory_card_size);
-    }
     file.WriteBytes(&m_flush_buffer[0], m_memory_card_size);
 
     if (do_exit)
@@ -162,6 +171,14 @@ void MemoryCard::FlushThread()
 void MemoryCard::MakeDirty()
 {
   m_dirty.Set();
+}
+
+void MemoryCard::SetRollbackTracking(bool active)
+{
+  std::unique_lock lock(m_flush_mutex);
+  m_rollback_tracking = active;
+  if (!active)
+    MakeDirty();
 }
 
 s32 MemoryCard::Read(u32 src_address, s32 length, u8* dest_address)
