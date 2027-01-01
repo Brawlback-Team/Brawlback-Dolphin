@@ -44,6 +44,9 @@ namespace Gekko {
 
         i32 LastReceivedFrame(i32 player) override { return _sync.GetLastReceivedFrom(player); }
 
+        // Brawlback: stress sessions have only local inputs.
+        i32 LastConfirmedFrame() override { return CurrentFrame() - 1; }
+
         void SetStressInterval(u32 interval) override { _stress_interval = interval > 0 ? interval : 1; }
 
     private:
