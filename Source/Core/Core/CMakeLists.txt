@@ -587,6 +587,8 @@ add_library(core
   Rollback/Rollback.h
   Rollback/SessionSettings.cpp
   Rollback/SessionSettings.h
+  Rollback/StorageRollback.cpp
+  Rollback/StorageRollback.h
   Rollback/UndoLog.cpp
   Rollback/UndoLog.h
   ManagedLaunch/ManagedLaunchSchema.cpp

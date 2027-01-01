@@ -63,7 +63,7 @@
 #include "Core/HW/SystemTimers.h"
 #include "Core/HW/VideoInterface.h"
 #include "Core/HW/WiimoteEmu/DesiredWiimoteState.h"
-#include "Core/IOS/FS/HostBackend/FS.h"
+#include "Core/IOS/FS/FileSystem.h"
 #include "Core/IOS/IOS.h"
 #include "Core/IOS/Uids.h"
 #include "Core/PatchEngine.h"
@@ -73,6 +73,7 @@
 #include "Core/Rollback/DirtyBitmap.h"
 #include "Core/Rollback/DirtyPages.h"
 #include "Core/Rollback/Rollback.h"
+#include "Core/Rollback/StorageRollback.h"
 #include "Core/System.h"
 #include "InputCommon/ControllerInterface/ControllerInterface.h"
 #include "InputCommon/GCAdapter.h"
@@ -580,7 +581,7 @@ struct DiagnosticEvent
   bool running_ahead = false;
   u64 inputs = 0;
   u64 ticks = 0;
-  u64 nand_mark = 0;
+  StorageMarks storage_marks{};
 };
 
 struct HostMemoryWriteEvent
@@ -918,12 +919,6 @@ void LogStartFrameStateDigest(Core::System& system, int frame)
   }
 }
 
-IOS::HLE::FS::HostFileSystem* HostNand(Core::System& system)
-{
-  IOS::HLE::EmulationKernel* ios = system.GetIOS();
-  return ios ? static_cast<IOS::HLE::FS::HostFileSystem*>(ios->GetFS().get()) : nullptr;
-}
-
 std::string_view DiagnosticEventName(GekkoGameEventType type)
 {
   switch (type)
@@ -952,8 +947,7 @@ void RecordDiagnosticEvent(Core::System& system, const QueuedEvent& event)
   diagnostic.inputs =
       event.inputs.empty() ? 0 : XXH3_64bits(event.inputs.data(), event.inputs.size());
   diagnostic.ticks = system.GetCoreTiming().GetTicks();
-  if (IOS::HLE::FS::HostFileSystem* nand = HostNand(system))
-    diagnostic.nand_mark = nand->LastJournalMark();
+  diagnostic.storage_marks = GetStorageMarks(GetStorageParticipants(system));
   g_manager.diagnostic_events.push_back(diagnostic);
   while (g_manager.diagnostic_events.size() > 16)
     g_manager.diagnostic_events.pop_front();
@@ -966,9 +960,10 @@ void LogDiagnosticEventHistory()
   {
     if (!history.empty())
       history += ", ";
-    history += fmt::format("{}(f={},rb={},ra={},in={:016x},ticks={},nand={})",
+    history += fmt::format("{}(f={},rb={},ra={},in={:016x},ticks={},storage=[{}])",
                            DiagnosticEventName(event.type), event.frame, event.rolling_back,
-                           event.running_ahead, event.inputs, event.ticks, event.nand_mark);
+                           event.running_ahead, event.inputs, event.ticks,
+                           FormatStorageMarks(event.storage_marks));
   }
   NOTICE_LOG_FMT(CORE, "Rollback restore diagnostic: preceding events [{}]", history);
 
@@ -1641,19 +1636,17 @@ void VerifyRestoredRam(Core::System& system, int frame)
   g_manager.restore_mismatch_reported = true;
 
   const s64 snapshot_key = static_cast<s64>(frame) + 1;
-  const std::optional<u64> expected_nand = g_manager.ring->NandJournalMarkForFrame(snapshot_key);
-  IOS::HLE::FS::HostFileSystem* nand = HostNand(system);
-  const std::optional<u64> actual_nand =
-      nand ? std::optional<u64>(nand->LastJournalMark()) : std::nullopt;
+  const auto expected_storage = g_manager.ring->StorageMarksForFrame(snapshot_key);
+  const auto actual_storage = GetStorageMarks(GetStorageParticipants(system));
   NOTICE_LOG_FMT(
       CORE,
       "Rollback restore diagnostic: RESTORE MISMATCH frame {} key {} root {:016x}/{:016x}; "
       "MEM1 {:016x}/{:016x}; MEM2 {:016x}/{:016x}; ARAM {:016x}/{:016x}; "
-      "FakeVMEM {:016x}/{:016x}; L1 {:016x}/{:016x}; NAND mark {}/{}",
+      "FakeVMEM {:016x}/{:016x}; L1 {:016x}/{:016x}; storage [{}]/[{}]",
       frame, snapshot_key, expected.root, actual.root, expected.mem1, actual.mem1, expected.mem2,
       actual.mem2, expected.aram, actual.aram, expected.fake_vmem, actual.fake_vmem, expected.l1,
-      actual.l1, expected_nand ? fmt::format("{}", *expected_nand) : "unavailable",
-      actual_nand ? fmt::format("{}", *actual_nand) : "unavailable");
+      actual.l1, expected_storage ? FormatStorageMarks(*expected_storage) : "unavailable",
+      FormatStorageMarks(actual_storage));
   LogDiagnosticEventHistory();
 }
 
