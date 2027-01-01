@@ -59,8 +59,9 @@ public:
   // initial position and keeps all history, including for a newly loaded keyframe.
   virtual void TrimRollbackHistory(u64 oldest_mark) = 0;
 
-  // Stop recording changes and discard the journal without undoing any changes.
-  virtual void StopRollbackTracking() = 0;
+  // On session stop, undo writes after the confirmed mark before allowing disk flushes.
+  // A standalone snapshot capture has no unconfirmed writes, so keep the current state.
+  virtual void StopRollbackTracking(std::optional<u64> confirmed_mark = std::nullopt) = 0;
 
   // Returns and clears a pending recording or restore error.
   virtual bool TakeRollbackError() = 0;

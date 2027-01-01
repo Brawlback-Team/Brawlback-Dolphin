@@ -73,7 +73,7 @@ u64 HostFileSystem::JournalMark()
   return m_journal_mark;
 }
 
-void HostFileSystem::StopRollbackTracking()
+void HostFileSystem::StopRollbackTracking(std::optional<u64> confirmed_mark)
 {
   m_journal_active = false;
   m_journal_has_fst = false;

@@ -72,7 +72,7 @@ public:
   void DoRollbackStorageState(PointerWrap& p) override;
   u64 LastRollbackMark() const override { return m_journal_mark; }
   void TrimRollbackHistory(u64 mark) override;
-  void StopRollbackTracking() override;
+  void StopRollbackTracking(std::optional<u64> confirmed_mark) override;
   bool TakeRollbackError() override { return std::exchange(m_journal_error, false); }
 
   // Orca drop-in: the NAND's host folder, and re-reading the FST after its files were replaced

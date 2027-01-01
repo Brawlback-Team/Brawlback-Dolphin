@@ -60,8 +60,7 @@ public:
   void DoRollbackStorageState(PointerWrap& p) override;
   u64 LastRollbackMark() const override { return m_rollback_mark; }
   void TrimRollbackHistory(u64 oldest_mark) override;
-  void StopRollbackTracking() override { StopRollbackTracking(std::nullopt); }
-  void StopRollbackTracking(std::optional<u64> confirmed_mark);
+  void StopRollbackTracking(std::optional<u64> confirmed_mark) override;
   bool TakeRollbackError() override { return std::exchange(m_rollback_error, false); }
 
   // CoreTiming events need to be registered during boot since CoreTiming is DoState()-ed
