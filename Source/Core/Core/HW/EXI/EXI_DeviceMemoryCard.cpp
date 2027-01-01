@@ -245,11 +245,7 @@ CEXIMemoryCard::~CEXIMemoryCard()
   // Detaching before the ring resets must preserve writes older than the rollback window.
   // Undo the still-rewindable changes before the backend performs its final flush.
   if (m_rollback_tracking)
-  {
-    RewindJournal(m_journal_floor);
-    if (!m_rollback_error)
-      StopRollbackTracking();
-  }
+    StopRollbackTracking(m_journal_floor);
 
   auto& core_timing = m_system.GetCoreTiming();
   core_timing.RemoveEvent(s_et_cmd_done[m_card_slot]);

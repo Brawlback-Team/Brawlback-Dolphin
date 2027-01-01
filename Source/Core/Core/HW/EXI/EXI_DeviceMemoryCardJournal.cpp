@@ -106,8 +106,14 @@ void CEXIMemoryCard::TrimRollbackHistory(u64 oldest_mark)
     m_journal.pop_front();
 }
 
-void CEXIMemoryCard::StopRollbackTracking()
+void CEXIMemoryCard::StopRollbackTracking(std::optional<u64> confirmed_mark)
 {
+  if (m_rollback_tracking && confirmed_mark)
+  {
+    RewindJournal(*confirmed_mark);
+    if (m_rollback_error)
+      return;  // Keep flushes disabled if we could not restore the confirmed card.
+  }
   if (m_folder)
     m_folder->EndInterval();
   if (m_rollback_tracking)
