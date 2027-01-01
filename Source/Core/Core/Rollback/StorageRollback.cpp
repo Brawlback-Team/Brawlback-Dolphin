@@ -1,4 +1,4 @@
-// Copyright 2026 YouGame
+// Copyright 2026 Brawlback Team
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "Core/Rollback/StorageRollback.h"
