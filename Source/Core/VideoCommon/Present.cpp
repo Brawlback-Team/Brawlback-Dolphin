@@ -136,8 +136,16 @@ bool Presenter::Initialize()
 
   if (!g_gfx->IsHeadless())
   {
-    // Qt can enter fullscreen before the backend exists. Apply the current window state
-    // on the video thread before the first present, without waiting for a focus change.
+    // Brawlback enters fullscreen before initializing the graphics backend so
+    // the render window has settled at its final size before swap chain creation.
+    // At that point g_gfx doesn't exist yet, so Host::SetRenderFullscreen can't
+    // request exclusive fullscreen from the backend.
+    //
+    // Without this, the window appears fullscreen but the backend may remain
+    // windowed until the first focus change (e.g. Alt+Tab).
+    //
+    // We're already on the GPU thread during initialization, so we can safely
+    // request exclusive fullscreen before presenting the first frame.
     if (g_ActiveConfig.ExclusiveFullscreenEnabled() && Host_RendererIsFullscreen() &&
         Host_RendererHasFocus() && !g_gfx->IsFullscreen())
     {

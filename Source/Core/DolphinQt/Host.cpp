@@ -100,12 +100,18 @@ static void SetExclusiveFullscreen(bool fullscreen)
   // idle until the backend has finished replacing its backbuffer.
   // A panic alert can temporarily give the UI thread the identity of the thread
   // waiting for it. Trying to pause that thread again would deadlock.
+
+  // We're running from the GPU thread, so we can just call SetFullscreen directly
+  // without any issues.
   if (Core::IsGPUThread())
   {
     g_gfx->SetFullscreen(fullscreen);
     return;
   }
 
+  // Ok, we're not running from the GPU thread. Let's see if we're running from the CPU
+  // thread. If we are, we can pause the fifo in the CPU thread if it's running and call
+  // SetFullscreen directly. Then resume fifo state
   auto& system = Core::System::GetInstance();
   if (Core::IsCPUThread())
   {
@@ -117,6 +123,10 @@ static void SetExclusiveFullscreen(bool fullscreen)
     return;
   }
 
+  // We're likely running from the UI thread. Let's create a CPUThreadGuard to pause
+  // emulation and then call SetFullscreen. This will block until the CPU thread pauses
+  // so we can set fullscreen. The CPUThreadGuard destructor will unpause it once it
+  // goes out of scope.
   const Core::CPUThreadGuard guard(system);
   g_gfx->SetFullscreen(fullscreen);
 }
