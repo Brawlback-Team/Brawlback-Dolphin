@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <iterator>
 #include <mutex>
+#include <optional>
+#include <set>
 #include <tuple>
 #include <vector>
 
@@ -50,6 +52,8 @@ static Installation s_code_handler_installed = Installation::Uninstalled;
 static std::vector<GeckoCode> s_active_codes;
 static std::vector<GeckoCode> s_synced_codes;
 static std::mutex s_active_codes_lock;
+// Brawlback codes to run after regular mod codes
+static std::set<std::string> s_logged_codes;
 
 size_t CountEnabledCodes()
 {
@@ -114,6 +118,17 @@ std::vector<GeckoCode> SetAndReturnActiveCodes(std::span<const GeckoCode> gcodes
   return s_active_codes;
 }
 
+static u32 GetCodeListAddress(u64 code_handler_size)
+{
+  return INSTALLER_BASE_ADDRESS + static_cast<u32>(code_handler_size) - CODE_SIZE;
+}
+
+// The list has a header line before the codes and an end line after them.
+static bool DoesCodeFit(const GeckoCode& code, u32 address)
+{
+  return address + code.codes.size() * CODE_SIZE <= INSTALLER_END_ADDRESS - CODE_SIZE;
+}
+
 // Requires s_active_codes_lock
 // NOTE: Refer to "codehandleronly.s" from Gecko OS.
 static Installation InstallCodeHandlerLocked(const Core::CPUThreadGuard& guard)
@@ -154,8 +169,7 @@ static Installation InstallCodeHandlerLocked(const Core::CPUThreadGuard& guard)
     }
   }
 
-  const u32 codelist_base_address =
-      INSTALLER_BASE_ADDRESS + static_cast<u32>(data.size()) - CODE_SIZE;
+  const u32 codelist_base_address = GetCodeListAddress(data.size());
   const u32 codelist_end_address = INSTALLER_END_ADDRESS;
 
   // Write a magic value to 'gameid' (codehandleronly does not actually read this).
@@ -175,7 +189,7 @@ static Installation InstallCodeHandlerLocked(const Core::CPUThreadGuard& guard)
   for (const GeckoCode& active_code : s_active_codes)
   {
     // If the code is not going to fit in the space we have left then we have to skip it
-    if (next_address + active_code.codes.size() * CODE_SIZE > end_address)
+    if (!DoesCodeFit(active_code, next_address))
     {
       NOTICE_LOG_FMT(ACTIONREPLAY,
                      "Too many GeckoCodes! Ran out of storage space in Game RAM. Could "
@@ -200,6 +214,8 @@ static Installation InstallCodeHandlerLocked(const Core::CPUThreadGuard& guard)
   PowerPC::MMU::HostWrite<u32>(guard, 0xF0000000, next_address);
   PowerPC::MMU::HostWrite<u32>(guard, 0x00000000, next_address + 4);
   PowerPC::MMU::HostWrite<u32>(guard, 0, HLE_TRAMPOLINE_ADDRESS);
+
+  s_logged_codes.clear();
 
   // Turn on codes
   PowerPC::MMU::HostWrite<u8>(guard, 1, INSTALLER_BASE_ADDRESS + 7);
@@ -291,6 +307,185 @@ void RunCodeHandler(const Core::CPUThreadGuard& guard)
                 ppc_state.pc, SP, SFP);
   LR(ppc_state) = HLE_TRAMPOLINE_ADDRESS;
   ppc_state.pc = ppc_state.npc = ENTRY_POINT;
+}
+
+static u32 MakeBranch(u32 from, u32 to)
+{
+  return 0x48000000 | ((to - from) & 0x03fffffc);
+}
+
+// This is normally handled by a codehandler.bin PowerPC, but would be pretty hefty to run twice.
+// Adding a lightweight C++ handler here to only have casees for what we need.
+std::optional<CodePatches> GetCodePatches(const GeckoCode& code, u32 list_address)
+{
+  CodePatches patches;
+  const std::vector<GeckoCode::Code>& lines = code.codes;
+  for (size_t i = 0; i < lines.size(); ++i)
+  {
+    const u32 data = lines[i].data;
+    const u32 address = 0x80000000 | (lines[i].address & 0x01ffffff);
+    const size_t lines_left = lines.size() - i - 1;
+    switch (lines[i].address >> 24 & 0xfe)
+    {
+    case 0x00:  // Fill with a byte
+      for (u32 n = 0; n <= data >> 16; ++n)
+        patches.writes.push_back({address + n, data & 0xff, 1});
+      break;
+
+    case 0x02:  // Fill with two bytes
+      for (u32 n = 0; n <= data >> 16; ++n)
+        patches.writes.push_back({(address & ~1u) + n * 2, data & 0xffff, 2});
+      break;
+
+    case 0x04:  // Write four bytes
+      patches.writes.push_back({address & ~3u, data, 4});
+      break;
+
+    case 0x06:  // Write a string of bytes, which are in the lines after this one
+    {
+      const size_t string_lines = (size_t{data} + CODE_SIZE - 1) / CODE_SIZE;
+      if (string_lines > lines_left)
+        return std::nullopt;
+      for (u32 n = 0; n < data; ++n)
+      {
+        const GeckoCode::Code& line = lines[i + 1 + n / CODE_SIZE];
+        const u32 word = n % CODE_SIZE < 4 ? line.address : line.data;
+        patches.writes.push_back({address + n, word >> (24 - n % 4 * 8) & 0xff, 1});
+      }
+      i += string_lines;
+      break;
+    }
+
+    case 0xc2:  // Hook: jump to the instructions in the lines after this one, then jump back
+    {
+      if (data == 0 || data > lines_left)
+        return std::nullopt;
+      const u32 hook = address & ~3u;
+      const u32 hook_code = list_address + static_cast<u32>(i + 1) * CODE_SIZE;
+      for (u32 n = 0; n < data; ++n)
+      {
+        const GeckoCode::Code& line = lines[i + 1 + n];
+        patches.hook_code.push_back({hook_code + n * CODE_SIZE, line.address, 4});
+        // The very last word is where the jump back goes, so we don't know what's in it.
+        if (n + 1 != data)
+          patches.hook_code.push_back({hook_code + n * CODE_SIZE + 4, line.data, 4});
+      }
+      const u32 jump_back = hook_code + data * CODE_SIZE - 4;
+      patches.writes.push_back({jump_back, MakeBranch(jump_back, hook + 4), 4});
+      patches.writes.push_back({hook, MakeBranch(hook, hook_code), 4});
+      i += data;
+      break;
+    }
+
+    case 0xe0:  // Reset the code handler's state, and we don't keep any
+      if (lines[i].address != 0xe0000000 || (data != 0 && data != 0x80008000))
+        return std::nullopt;
+      break;
+
+    default:
+      return std::nullopt;
+    }
+  }
+  return patches;
+}
+
+static bool IsInMemory(const Core::CPUThreadGuard& guard, const CodePatches::Write& write)
+{
+  switch (write.size)
+  {
+  case 1:
+    return PowerPC::MMU::HostRead<u8>(guard, write.address) == write.value;
+  case 2:
+    return PowerPC::MMU::HostRead<u16>(guard, write.address) == write.value;
+  default:
+    return PowerPC::MMU::HostRead<u32>(guard, write.address) == write.value;
+  }
+}
+
+static void ApplyPatches(const Core::CPUThreadGuard& guard, const CodePatches& patches)
+{
+  auto& system = guard.GetSystem();
+  for (const CodePatches::Write& write : patches.writes)
+  {
+    if (!PowerPC::MMU::HostIsRAMAddress(guard, write.address) || IsInMemory(guard, write))
+      continue;
+
+    if (write.size == 1)
+      PowerPC::MMU::HostWrite<u8>(guard, write.value, write.address);
+    else if (write.size == 2)
+      PowerPC::MMU::HostWrite<u16>(guard, write.value, write.address);
+    else
+      PowerPC::MMU::HostWrite<u32>(guard, write.value, write.address);
+
+    // This might be an instruction that already ran, so make sure the new one gets picked up.
+    system.GetPPCState().iCache.Invalidate(system.GetMemory(), system.GetJitInterface(),
+                                           write.address);
+  }
+}
+
+// Everything here is decided from the game's memory and the synced codes. Rollback can replay any
+// frame and every player has to get the same result, so don't keep track of anything on our side.
+void ApplyCodesAfterModHandler(const Core::CPUThreadGuard& guard)
+{
+  static const u32 s_code_list_address =
+      GetCodeListAddress(File::GetSize(File::GetSysDirectory() + GECKO_CODE_HANDLER));
+
+  // The handler loads the address of its code list with these two instructions (lis and ori). If
+  // it's still ours, then the handler is too and it just applied our codes.
+  constexpr u32 LOAD_LIST_ADDRESS = INSTALLER_BASE_ADDRESS + 0x104;
+  const u32 load_high = 0x3de00000 | s_code_list_address >> 16;
+  const u32 load_low = 0x61ef0000 | (s_code_list_address & 0xffff);
+  if (PowerPC::MMU::HostRead<u32>(guard, LOAD_LIST_ADDRESS) == load_high &&
+      PowerPC::MMU::HostRead<u32>(guard, LOAD_LIST_ADDRESS + 4) == load_low)
+  {
+    return;
+  }
+
+  // Like RunCodeHandler, don't hold the lock while we write to memory.
+  std::vector<std::pair<std::string, std::optional<CodePatches>>> codes;
+  {
+    std::lock_guard codes_lock(s_active_codes_lock);
+    if (!Config::AreCheatsEnabled() || s_code_handler_installed != Installation::Installed)
+      return;
+
+    u32 address = s_code_list_address + CODE_SIZE;
+    for (const GeckoCode& code : s_active_codes)
+    {
+      if (!DoesCodeFit(code, address))
+        continue;
+      codes.emplace_back(code.name, GetCodePatches(code, address));
+      address += static_cast<u32>(code.codes.size()) * CODE_SIZE;
+    }
+  }
+
+  for (const auto& [name, patches] : codes)
+  {
+    if (!patches)
+    {
+      if (s_logged_codes.insert(name).second)
+      {
+        ERROR_LOG_FMT(ACTIONREPLAY,
+                      "\"{}\" has no effect. The mod replaced the code handler, and we can only "
+                      "apply code types 00, 02, 04, 06, C2 and E0 without it.",
+                      name);
+      }
+      continue;
+    }
+
+    // Jumping into something that isn't our code would crash the game.
+    const bool hook_code_intact = std::ranges::all_of(
+        patches->hook_code, [&](const auto& write) { return IsInMemory(guard, write); });
+    if (!hook_code_intact)
+    {
+      if (s_logged_codes.insert(name).second)
+      {
+        ERROR_LOG_FMT(ACTIONREPLAY, "\"{}\" has no effect. The mod overwrote it in memory.", name);
+      }
+      continue;
+    }
+
+    ApplyPatches(guard, *patches);
+  }
 }
 
 }  // namespace Gecko
