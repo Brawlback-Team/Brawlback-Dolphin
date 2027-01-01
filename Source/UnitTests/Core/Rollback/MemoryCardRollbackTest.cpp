@@ -6,8 +6,12 @@
 
 #include <gtest/gtest.h>
 
+#include "Common/Config/Config.h"
+#include "Common/FileUtil.h"
 #include "Common/ScopeGuard.h"
+#include "Core/Config/SessionSettings.h"
 #include "Core/CoreTiming.h"
+#include "Core/HW/GCMemcard/GCMemcardRaw.h"
 #include "Core/Rollback/GekkoRollback.h"
 #include "Core/Rollback/Rollback.h"
 #include "Core/Rollback/StorageRollback.h"
@@ -227,6 +231,48 @@ TEST_F(StorageRollbackGameCubeTest, RewindsCardWithoutWiiNand)
 TEST_F(StorageRollbackGameCubeTest, ReadOnlySessionPreservesRawCard)
 {
   CheckReadOnlySave(m_raw_path);
+}
+
+TEST(StorageRollbackRawBackendTest, DefersDiskWritesUntilTrackingStops)
+{
+  const std::string folder = File::CreateTempDir();
+  ASSERT_FALSE(folder.empty());
+  Config::Init();
+  Common::ScopeGuard cleanup([&] {
+    Config::Shutdown();
+    File::DeleteDirRecursively(folder);
+  });
+  Config::SetCurrent(Config::SESSION_SAVE_DATA_WRITABLE, true);
+  const std::string path = folder + "/card.raw";
+  constexpr u16 size = Memcard::MBIT_SIZE_MEMORY_CARD_59;
+  ASSERT_TRUE(Memcard::GCMemcard::Create(path, {}, size, false, 0, 0, 0));
+  std::string original;
+  ASSERT_TRUE(File::ReadFileToString(path, original));
+  ASSERT_GT(original.size(), SAVE_START);
+  ASSERT_EQ(static_cast<u8>(original[SAVE_START]), ERASED);
+
+  // Destruction wakes and joins the real flush thread without waiting for its 15-second timer.
+  const auto write_and_flush = [&](bool stop_tracking) {
+    MemoryCard card(path, Slot::A, size);
+    card.SetRollbackTracking(true);
+    ASSERT_EQ(card.Write(SAVE_START, 1, &FIRST_BYTE), 1);
+    u8 value = 0;
+    ASSERT_EQ(card.Read(SAVE_START, 1, &value), 1);
+    ASSERT_EQ(value, FIRST_BYTE);
+    if (stop_tracking)
+      card.SetRollbackTracking(false);
+  };
+
+  ASSERT_NO_FATAL_FAILURE(write_and_flush(false));
+  std::string persisted;
+  ASSERT_TRUE(File::ReadFileToString(path, persisted));
+  EXPECT_EQ(persisted, original);
+
+  // Positive control: the same write must reach disk once rollback releases the card.
+  ASSERT_NO_FATAL_FAILURE(write_and_flush(true));
+  original[SAVE_START] = FIRST_BYTE;
+  ASSERT_TRUE(File::ReadFileToString(path, persisted));
+  EXPECT_EQ(persisted, original);
 }
 
 }  // namespace
