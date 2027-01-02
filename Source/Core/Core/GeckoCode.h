@@ -3,8 +3,10 @@
 
 #pragma once
 
+#include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Common/CommonTypes.h"
@@ -60,12 +62,43 @@ constexpr u32 HLE_TRAMPOLINE_ADDRESS = INSTALLER_END_ADDRESS - 4;
 // preserve the emulation performance.
 constexpr u32 MAGIC_GAMEID = 0xD01F1BAD;
 
+// What a code does to memory, worked out without the code handler.
+struct CodePatches
+{
+  struct Write
+  {
+    u32 address = 0;
+    u32 value = 0;
+    u32 size = 4;  // 1, 2 or 4 bytes
+
+    bool operator==(const Write&) const = default;
+  };
+
+  std::vector<Write> writes;
+  // The instructions our hooks jump to. They live in the code list, so they have to still be there
+  // before we can apply the writes.
+  std::vector<Write> hook_code;
+};
+
+// Returns nothing if the code uses a type we can't apply ourselves. list_address is where the code's
+// first line is in the code list.
+std::optional<CodePatches> GetCodePatches(const GeckoCode& code, u32 list_address);
+
+// The host only sends the lines of its codes, not where each code starts and ends. If they're the
+// same lines as own_codes, this splits them up the same way, so that a code we can't apply gets
+// skipped on its own like it does for the host. Otherwise they all go into one code.
+std::vector<GeckoCode> GroupSyncedLines(std::span<const std::pair<u32, u32>> lines,
+                                        std::span<const GeckoCode> own_codes);
+
 size_t CountEnabledCodes();
 void SetActiveCodes(std::span<const GeckoCode> gcodes, const std::string& game_id, u16 revision);
 void SetSyncedCodesAsActive();
 void UpdateSyncedCodes(std::span<const GeckoCode> gcodes);
 std::vector<GeckoCode> SetAndReturnActiveCodes(std::span<const GeckoCode> gcodes);
 void RunCodeHandler(const Core::CPUThreadGuard& guard);
+// Brawl mods replace our code handler with their own when they boot, and theirs only knows about the
+// mod's codes. Once that happens, we apply ours here every time the mod's handler finishes.
+void ApplyCodesAfterModHandler(const Core::CPUThreadGuard& guard);
 void Shutdown();
 void DoState(PointerWrap&);
 

@@ -1965,6 +1965,7 @@ void NetPlayClient::OnSyncCodesNotify()
   m_sync_ar_codes_complete = false;
   m_managed_gecko_codes_accepted = false;
   m_managed_ar_codes_accepted = false;
+  m_managed_gecko_codes.clear();
 }
 
 bool NetPlayClient::IsManagedGuest() const
@@ -1991,7 +1992,8 @@ NetPlayClient::GetExpectedManagedCodeLines(bool gecko)
                     m_managed_config->gecko_codes_path);
       return std::nullopt;
     }
-    for (const Gecko::GeckoCode& code : Gecko::LoadCodes(global_ini, local_ini))
+    m_managed_gecko_codes = Gecko::LoadCodes(global_ini, local_ini);
+    for (const Gecko::GeckoCode& code : m_managed_gecko_codes)
     {
       for (const Gecko::GeckoCode::Code& line : code.codes)
         lines.emplace_back(line.address, line.data);
@@ -2016,10 +2018,10 @@ NetPlayClient::GetExpectedManagedCodeLines(bool gecko)
 #ifdef USE_RETRO_ACHIEVEMENTS
     AchievementManager::GetInstance().FilterApprovedGeckoCodes(codes, game_id, revision);
 #endif  // USE_RETRO_ACHIEVEMENTS
-    for (const Gecko::GeckoCode& code : codes)
+    std::erase_if(codes, [](const Gecko::GeckoCode& code) { return !code.enabled; });
+    m_managed_gecko_codes = std::move(codes);
+    for (const Gecko::GeckoCode& code : m_managed_gecko_codes)
     {
-      if (!code.enabled)
-        continue;
       for (const Gecko::GeckoCode::Code& line : code.codes)
         lines.emplace_back(line.address, line.data);
     }
@@ -2121,25 +2123,8 @@ void NetPlayClient::OnSyncCodesDataGecko(sf::Packet& packet)
     return;
   }
 
-  // Bundle every line into one code (none when the host uses no codes)
-  std::vector<Gecko::GeckoCode> synced_codes;
-  if (!lines.empty())
-  {
-    Gecko::GeckoCode gcode{};
-    gcode.name = "Synced Codes";
-    gcode.enabled = true;
-    for (const auto& [address, data] : lines)
-    {
-      Gecko::GeckoCode::Code new_code;
-      new_code.address = address;
-      new_code.data = data;
-      gcode.codes.push_back(std::move(new_code));
-    }
-    synced_codes.push_back(std::move(gcode));
-  }
-
   // Copy this to the vector located in GeckoCode.cpp
-  Gecko::UpdateSyncedCodes(synced_codes);
+  Gecko::UpdateSyncedCodes(Gecko::GroupSyncedLines(lines, m_managed_gecko_codes));
 
   if (!lines.empty())
   {

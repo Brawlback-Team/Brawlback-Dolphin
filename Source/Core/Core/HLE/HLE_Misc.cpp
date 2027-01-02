@@ -79,6 +79,8 @@ void GeckoReturnTrampoline(const Core::CPUThreadGuard& guard)
         PowerPC::MMU::HostRead<u64>(guard, SP + 24 + 2 * i * sizeof(u64)),
         PowerPC::MMU::HostRead<u64>(guard, SP + 24 + (2 * i + 1) * sizeof(u64)));
   }
+
+  Gecko::ApplyCodesAfterModHandler(guard);
 }
 
 void GekkoFrameBoundary(const Core::CPUThreadGuard& guard)

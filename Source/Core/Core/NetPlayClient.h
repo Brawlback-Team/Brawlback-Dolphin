@@ -22,6 +22,7 @@
 #include "Common/Event.h"
 #include "Common/SPSCQueue.h"
 #include "Common/TraversalClient.h"
+#include "Core/GeckoCode.h"
 #include "Core/NetPlayProto.h"
 #include "Core/Rollback/GekkoRollback.h"
 #include "Core/SyncIdentifier.h"
@@ -429,6 +430,8 @@ private:
   // Managed guests only: whether this boot's synchronized codes were checked and accepted.
   bool m_managed_gecko_codes_accepted = false;
   bool m_managed_ar_codes_accepted = false;
+  // Managed guests only: our own copy of the codes, which the host's lines have to match.
+  std::vector<Gecko::GeckoCode> m_managed_gecko_codes;
   // Managed guests only: the host sent save data this client refused for the current boot.
   std::optional<ManagedSaveData> m_managed_save_data_rejected;
   std::unordered_map<u32, sf::Packet> m_chunked_data_receive_queue;
