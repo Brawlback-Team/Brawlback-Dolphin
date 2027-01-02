@@ -497,8 +497,19 @@ std::span<u8> GCMemcardDirectory::GetBlock(u32 block, bool writing)
       const int idx = m_saves[i].UsesBlock(block);
       if (idx >= 0)
       {
+        if (writing)
+          RecordSave(i, false, idx);
+
         if (!m_saves[i].LoadSaveBlocks())
         {
+          // A read can precede the first write that opens a journal interval. Don't
+          // turn an unwritten save into a file full of erased blocks on flush.
+          if (!writing && m_rollback_tracking)
+          {
+            static Memcard::GCMBlock erased;
+            return erased.m_block;
+          }
+
           int num_blocks = m_saves[i].m_gci_header.m_block_count;
           while (num_blocks)
           {
@@ -508,10 +519,7 @@ std::span<u8> GCMemcardDirectory::GetBlock(u32 block, bool writing)
         }
 
         if (writing)
-        {
-          RecordSave(i, false, idx);
           m_saves[i].m_dirty = true;
-        }
 
         if (static_cast<size_t>(idx) >= m_saves[i].m_save_data.size())
         {
@@ -594,15 +602,14 @@ void GCMemcardDirectory::FlushToFile()
     return;
   m_last_block = -1;
   m_last_block_data = {};
-  const auto delete_save = [](const std::string& filename) {
+  std::erase_if(m_pending_deletions, [](const PendingDeletion& deletion) {
+    const auto& filename = deletion.filename;
     if (ArchiveDeletedSave(filename))
       return true;
     Core::DisplayMessage(fmt::format("Failed to delete save at {}", filename), 10000);
     ERROR_LOG_FMT(EXPANSIONINTERFACE, "Failed to delete save at {}", filename);
     return false;
-  };
-  std::erase_if(m_pending_deletions,
-                [&](const PendingDeletion& deletion) { return delete_save(deletion.filename); });
+  });
 
   for (Memcard::GCIFile& save : m_saves)
   {
@@ -674,9 +681,12 @@ void GCMemcardDirectory::FlushToFile()
       }
       else if (save.m_filename.length() != 0)
       {
-        if (!delete_save(save.m_filename))
-          continue;
         save.m_dirty = false;
+        std::string& old_name = save.m_filename;
+        std::string deleted_name = old_name + ".deleted";
+        if (File::Exists(deleted_name))
+          File::Delete(deleted_name);
+        File::Rename(old_name, deleted_name);
         save.m_filename.clear();
         save.m_save_data.clear();
         save.m_used_blocks.clear();

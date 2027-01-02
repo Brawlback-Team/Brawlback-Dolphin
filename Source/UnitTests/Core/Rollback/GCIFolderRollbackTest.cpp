@@ -257,12 +257,24 @@ protected:
               static_cast<s32>(sizeof(m_directory)));
   }
 
-  void RecreateSave()
+  void PublishUnwrittenSave()
   {
     const auto original = m_directory.m_dir_entries[0];
     PublishEntry({});
     PublishEntry(original);
+  }
+
+  void RecreateSave()
+  {
+    ASSERT_NO_FATAL_FAILURE(PublishUnwrittenSave());
     ASSERT_EQ(m_card->Write(SAVE_START, 1, &FIRST_BYTE), 1);
+  }
+
+  void BlockDeletionBackups()
+  {
+    ASSERT_TRUE(File::CreateDir(m_path + ".deleted"));
+    for (int i = 1; i <= 10; ++i)
+      ASSERT_TRUE(File::CreateDir(m_path + ".deleted." + std::to_string(i)));
   }
 
   const std::string m_folder = File::CreateTempDir();
@@ -299,6 +311,37 @@ TEST_F(StorageRollbackGCIBackendTest, DefersDiskWritesUntilTrackingStops)
   ExpectDiskByte(FIRST_BYTE);
 }
 
+TEST_F(StorageRollbackGCIBackendTest, UnwrittenSaveDoesNotCreateFile)
+{
+  ASSERT_NO_FATAL_FAILURE(PublishUnwrittenSave());
+  StopTrackingAndFlush();
+  EXPECT_TRUE(File::IsFile(m_path + ".deleted"));
+  EXPECT_FALSE(File::Exists(m_path));
+}
+
+TEST_F(StorageRollbackGCIBackendTest, ReadingUnwrittenSaveDoesNotCreateFile)
+{
+  ASSERT_NO_FATAL_FAILURE(PublishUnwrittenSave());
+  // EXI only opens a journal interval on the first write.
+  ExpectCardByte(ERASED);
+  StopTrackingAndFlush();
+  EXPECT_TRUE(File::IsFile(m_path + ".deleted"));
+  EXPECT_FALSE(File::Exists(m_path));
+}
+
+TEST_F(StorageRollbackGCIBackendTest, RewoundFirstWriteDoesNotCreateFile)
+{
+  ASSERT_NO_FATAL_FAILURE(PublishUnwrittenSave());
+  GCMemcardDirectory::Undo undo{};
+  m_card->BeginInterval(undo);
+  ASSERT_EQ(m_card->Write(SAVE_START, 1, &FIRST_BYTE), 1);
+  ExpectCardByte(FIRST_BYTE);
+  m_card->RestoreInterval(undo);
+  StopTrackingAndFlush();
+  EXPECT_TRUE(File::IsFile(m_path + ".deleted"));
+  EXPECT_FALSE(File::Exists(m_path));
+}
+
 TEST_F(StorageRollbackGCIBackendTest, RewoundDeletionDoesNotReachDisk)
 {
   GCMemcardDirectory::Undo undo{};
@@ -327,6 +370,23 @@ TEST_F(StorageRollbackGCIBackendTest, ReusingDeletedSlotDoesNotReloadDeletedSave
   EXPECT_TRUE(File::Exists(m_path + ".deleted"));
 }
 
+TEST_F(StorageRollbackGCIBackendTest, FailedDeletionOutsideRollbackReleasesSlot)
+{
+  m_card->SetRollbackTracking(false);
+  ASSERT_NO_FATAL_FAILURE(BlockDeletionBackups());
+  auto replacement = m_directory.m_dir_entries[0];
+  replacement.m_filename[0] = 'b';
+
+  PublishEntry({});
+  m_card->FlushToFile();
+  PublishEntry(replacement);
+  ExpectCardByte(ERASED);
+  ASSERT_EQ(m_card->Write(SAVE_START, 1, &FIRST_BYTE), 1);
+  m_card->FlushToFile();
+  ExpectDiskByte(ORIGINAL_GCI_BYTE);
+  EXPECT_TRUE(File::IsFile(m_folder + "/01-TEST-b.gci"));
+}
+
 TEST_F(StorageRollbackGCIBackendTest, BlockedBackupDoesNotMaskRecreatedSave)
 {
   ASSERT_TRUE(File::CreateDir(m_path + ".deleted"));
@@ -341,9 +401,7 @@ TEST_F(StorageRollbackGCIBackendTest, BlockedBackupDoesNotMaskRecreatedSave)
 TEST_F(StorageRollbackGCIBackendTest, FailedDeletionRetriesBeforeWritingReplacement)
 {
   ASSERT_NO_FATAL_FAILURE(RecreateSave());
-  ASSERT_TRUE(File::CreateDir(m_path + ".deleted"));
-  for (int i = 1; i <= 10; ++i)
-    ASSERT_TRUE(File::CreateDir(m_path + ".deleted." + std::to_string(i)));
+  ASSERT_NO_FATAL_FAILURE(BlockDeletionBackups());
   StopTrackingAndFlush();
   ExpectDiskByte(ORIGINAL_GCI_BYTE);
   EXPECT_FALSE(File::Exists(m_folder + "/01-TEST-t0.gci"));
