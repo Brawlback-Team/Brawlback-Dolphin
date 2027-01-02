@@ -136,6 +136,23 @@ bool Presenter::Initialize()
 
   if (!g_gfx->IsHeadless())
   {
+    // Brawlback enters fullscreen before initializing the graphics backend so
+    // the render window has settled at its final size before swap chain creation.
+    // At that point g_gfx doesn't exist yet, so Host::SetRenderFullscreen can't
+    // request exclusive fullscreen from the backend.
+    //
+    // Without this, the window appears fullscreen but the backend may remain
+    // windowed until the first focus change (e.g. Alt+Tab).
+    //
+    // We're already on the GPU thread during initialization, so we can safely
+    // request exclusive fullscreen before presenting the first frame.
+    if (g_ActiveConfig.ExclusiveFullscreenEnabled() && Host_RendererIsFullscreen() &&
+        Host_RendererHasFocus() && !g_gfx->IsFullscreen())
+    {
+      INFO_LOG_FMT(VIDEO, "Fullscreen boot: requesting exclusive mode before first present");
+      g_gfx->SetFullscreen(true);
+    }
+
     SetBackbuffer(g_gfx->GetSurfaceInfo());
 
     m_post_processor = std::make_unique<VideoCommon::PostProcessing>();
