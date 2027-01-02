@@ -70,10 +70,15 @@ public:
 using StorageParticipants = Common::EnumMap<StorageRollback*, STORAGE_IDS.back()>;
 // An absent participant has no mark, even when another participant is at position zero.
 using StorageMarks = Common::EnumMap<std::optional<u64>, STORAGE_IDS.back()>;
+using StorageRestoreErrors = Common::EnumMap<bool, STORAGE_IDS.back()>;
+
+bool HasWiiNandRestoreFailure(Core::System& system);
 
 // Borrowed pointers, valid while the current devices remain installed. Do not retain across
 // DoState or device changes.
 StorageParticipants GetStorageParticipants(Core::System& system);
+// Apply saved marks after guest execution ends. Empty marks keep the live storage state.
+StorageRestoreErrors StopStorageTracking(Core::System& system, const StorageMarks& confirmed_marks);
 StorageMarks GetStorageMarks(const StorageParticipants& participants);
 std::string_view StorageName(StorageId id);
 std::string FormatStorageMarks(const StorageMarks& marks);

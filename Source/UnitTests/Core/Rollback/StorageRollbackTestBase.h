@@ -4,6 +4,7 @@
 #pragma once
 
 #include <array>
+#include <limits>
 #include <optional>
 #include <string>
 
@@ -75,7 +76,8 @@ protected:
     if (m_profile.empty())
       return;
 
-    m_ring.Reset(m_system);
+    // Treat every completed snapshot as confirmed during cleanup.
+    ResetRing(std::numeric_limits<s64>::max());
     if (m_video_initialized)
       g_video_backend->Shutdown();
     HW::Shutdown(m_system);
@@ -85,6 +87,11 @@ protected:
     m_system.SetIsWii(m_was_wii);
     UICommon::Shutdown();
     File::DeleteDirRecursively(m_profile);
+  }
+
+  void ResetRing(s64 frame)
+  {
+    Rollback::StopStorageTracking(m_system, m_ring.Reset(m_system, frame));
   }
 
   auto Save(s64 frame)

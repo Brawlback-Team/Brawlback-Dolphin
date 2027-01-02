@@ -5,6 +5,7 @@
 
 #include <fmt/format.h>
 
+#include "Common/Logging/Log.h"
 #include "Core/HW/EXI/EXI.h"
 #include "Core/HW/EXI/EXI_DeviceMemoryCard.h"
 #include "Core/IOS/FS/HostBackend/FS.h"
@@ -15,7 +16,7 @@ namespace Rollback
 {
 namespace
 {
-StorageRollback* GetWiiNand(Core::System& system)
+IOS::HLE::FS::HostFileSystem* GetWiiNand(Core::System& system)
 {
   auto* ios = system.GetIOS();
   if (!ios)
@@ -41,6 +42,12 @@ StorageRollback* GetGCNMemCard(Core::System& system, ExpansionInterface::Slot sl
 }
 }  // namespace
 
+bool HasWiiNandRestoreFailure(Core::System& system)
+{
+  const auto* nand = GetWiiNand(system);
+  return nand && nand->HasRollbackRestoreFailure();
+}
+
 StorageParticipants GetStorageParticipants(Core::System& system)
 {
   using ExpansionInterface::Slot;
@@ -50,6 +57,24 @@ StorageParticipants GetStorageParticipants(Core::System& system)
   participants[StorageId::GCNMemCardA] = GetGCNMemCard(system, Slot::A);
   participants[StorageId::GCNMemCardB] = GetGCNMemCard(system, Slot::B);
   return participants;
+}
+
+StorageRestoreErrors StopStorageTracking(Core::System& system, const StorageMarks& confirmed_marks)
+{
+  StorageRestoreErrors errors{};
+  const auto participants = GetStorageParticipants(system);
+
+  for (StorageId id : STORAGE_IDS)
+  {
+    if (auto* storage = participants[id])
+    {
+      storage->StopRollbackTracking(confirmed_marks[id]);
+      errors[id] = storage->TakeRollbackError();
+      if (errors[id])
+        ERROR_LOG_FMT(CORE, "Rollback: failed to restore {} on session stop", StorageName(id));
+    }
+  }
+  return errors;
 }
 
 StorageMarks GetStorageMarks(const StorageParticipants& participants)

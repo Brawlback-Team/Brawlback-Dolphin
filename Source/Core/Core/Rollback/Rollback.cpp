@@ -878,10 +878,38 @@ const EFBRollbackAuditCapture* SnapshotRing::EFBAuditForFrame(s64 frame) const
   return slot && slot->audit_efb.valid ? &slot->audit_efb : nullptr;
 }
 
-void SnapshotRing::Reset(Core::System& system)
+StorageMarks SnapshotRing::GetConfirmedStorageMarks(s64 confirmed_frame) const
+{
+  // Gekko can have queued advances that Dolphin has not finished emulating yet.
+  // We want to find the latest snapshot that is at or before the confirmed frame,
+  // but if it doesn't exist, we use the oldest valid snapshot we have instead.
+  const Slot* latest = nullptr;
+  const Slot* oldest = nullptr;
+
+  for (const Slot& slot : m_slots)
+  {
+    if (slot.frame < 0)
+      continue;
+    if (!oldest || slot.frame < oldest->frame)
+      oldest = &slot;
+    if (slot.frame <= confirmed_frame && (!latest || slot.frame > latest->frame))
+      latest = &slot;
+  }
+  if (!latest && oldest)
+  {
+    ERROR_LOG_FMT(CORE, "Rollback: confirmed snapshot {} expired, undoing storage back to {}",
+                  confirmed_frame, oldest->frame);
+    latest = oldest;
+  }
+  return latest ? latest->storage_marks : StorageMarks{};
+}
+
+StorageMarks SnapshotRing::Reset(Core::System& system, s64 confirmed_frame)
 {
   system.GetFifo().EndRollbackBatchExecution();
   system.GetFifo().CancelRollbackVideoCaptures();
+  const StorageMarks confirmed_marks = GetConfirmedStorageMarks(confirmed_frame);
+
   for (Slot& slot : m_slots)
   {
     slot.frame = -1;
@@ -901,11 +929,7 @@ void SnapshotRing::Reset(Core::System& system)
   m_state_byte_details_reported = false;
   m_efb_mismatch_reported = false;
   m_efb_match_reported = false;
-  for (StorageRollback* storage : GetStorageParticipants(system))
-  {
-    if (storage)
-      storage->StopRollbackTracking();
-  }
+  return confirmed_marks;
 }
 
 bool SnapshotRing::Save(Core::System& system, s64 frame)

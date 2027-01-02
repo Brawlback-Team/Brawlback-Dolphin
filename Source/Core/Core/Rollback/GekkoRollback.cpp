@@ -603,6 +603,7 @@ struct GekkoManager
   GekkoSession* session = nullptr;
   GekkoSession* simulated_peer_session = nullptr;
   std::unique_ptr<SnapshotRing> ring;
+  std::optional<StorageMarks> shutdown_marks;
 
   int players = 2;
   int local_player = 1;
@@ -2547,15 +2548,19 @@ void SetGekkoLocalDelay(int local_delay)
                  previous_delay, clamped_delay, g_manager.local_input_frame);
 }
 
+static void PrepareForNewGekkoSession();
+
 static bool StartGekkoSessionImpl(const std::string& game_name, u32 session_id, int players,
                                   int local_player,
                                   const std::vector<std::string>& player_endpoints, int local_delay,
                                   int prediction_window, const GekkoSessionOptions& options,
                                   bool replay_playback)
 {
-  StopGekkoSession();
+  PrepareForNewGekkoSession();
 
   std::lock_guard lk(g_manager.mutex);
+  if (g_manager.shutdown_marks)
+    return false;
 
   if (players < 1 || players > 4 || local_player < 1 || local_player > players)
   {
@@ -3171,23 +3176,61 @@ static void LogPerformanceSummary(std::chrono::steady_clock::time_point now,
   summary = {};
 }
 
-void StopGekkoSession()
+// Gekko frame -1 is the snapshot before frame 0. The ring reserves -1 for empty slots.
+static s64 SnapshotFrameKey(int gekko_frame)
 {
-  // DirtyPages::Disarm clears active-session JIT blocks.  Stop requests normally originate on the
-  // UI or NetPlay thread, so pause the emulated CPU before taking the manager lock and tearing the
-  // tracker down.  Clearing the block cache while the CPU is executing it can make the host execute
-  // the cache's breakpoint fill bytes (STATUS_BREAKPOINT on Windows).
-  Core::CPUThreadGuard cpu_guard(Core::System::GetInstance());
-  const auto stop_started = std::chrono::steady_clock::now();
-  const auto elapsed_ms = [&] {
-    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
-                                                     stop_started)
-        .count();
-  };
-  NOTICE_LOG_FMT(CORE, "Shutdown lifecycle: StopGekkoSession waiting for manager mutex");
+  return static_cast<s64>(gekko_frame) + 1;
+}
+
+bool FinishGekkoStorageShutdown(Core::System& system)
+{
   std::lock_guard lk(g_manager.mutex);
-  NOTICE_LOG_FMT(CORE, "Shutdown lifecycle: StopGekkoSession acquired manager mutex ({:.3f} ms)",
-                 elapsed_ms());
+  // A replacement session may stop before it takes its first snapshot.
+  if (!g_manager.shutdown_marks)
+    return !HasWiiNandRestoreFailure(system);
+
+  const auto errors = StopStorageTracking(system, *g_manager.shutdown_marks);
+  g_manager.shutdown_marks.reset();
+  return !errors[StorageId::WiiNand];
+}
+
+// DirtyPages::Disarm clears active-session JIT blocks. Stop requests normally originate on the
+// UI or NetPlay thread, so pause the emulated CPU before taking the manager lock and tearing the
+// tracker down. Clearing the block cache while the CPU is executing it can make the host execute
+// the cache's breakpoint fill bytes (STATUS_BREAKPOINT on Windows).
+class GekkoSessionTeardownGuard
+{
+public:
+  GekkoSessionTeardownGuard(Core::System& system, std::string_view operation)
+      : m_cpu_guard(system), m_operation(operation)
+  {
+    NOTICE_LOG_FMT(CORE, "Shutdown lifecycle: {} waiting for manager mutex", m_operation);
+    m_lock.lock();
+    NOTICE_LOG_FMT(CORE, "Shutdown lifecycle: {} acquired manager mutex ({:.3f} ms)", m_operation,
+                   ElapsedMs());
+  }
+
+  ~GekkoSessionTeardownGuard()
+  {
+    NOTICE_LOG_FMT(CORE, "Shutdown lifecycle: {} completed ({:.3f} ms)", m_operation, ElapsedMs());
+  }
+
+  double ElapsedMs() const
+  {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - m_start)
+        .count();
+  }
+
+private:
+  Core::CPUThreadGuard m_cpu_guard;
+  const std::string_view m_operation;
+  const std::chrono::steady_clock::time_point m_start = std::chrono::steady_clock::now();
+  std::unique_lock<std::recursive_mutex> m_lock{g_manager.mutex, std::defer_lock};
+};
+
+static std::optional<StorageMarks>
+TearDownGekkoSessionLocked(Core::System& system, const GekkoSessionTeardownGuard& guard)
+{
   const bool had_session = g_manager.active.load(std::memory_order_relaxed) || g_manager.session ||
                            g_manager.simulated_peer_session || g_manager.native_adapter_active;
   if (had_session)
@@ -3203,32 +3246,34 @@ void StopGekkoSession()
   g_manager.precise_vi_tail.store(false, std::memory_order_relaxed);
   g_manager.precise_vi_guard_requested.store(false, std::memory_order_relaxed);
 
+  s64 confirmed_key = SnapshotFrameKey(-1);
   if (g_manager.session)
   {
+    confirmed_key = SnapshotFrameKey(gekko_last_confirmed_frame(g_manager.session));
     NOTICE_LOG_FMT(CORE, "Shutdown lifecycle: destroying primary Gekko session ({:.3f} ms)",
-                   elapsed_ms());
+                   guard.ElapsedMs());
     gekko_destroy(&g_manager.session);
     g_manager.session = nullptr;
     NOTICE_LOG_FMT(CORE, "Shutdown lifecycle: primary Gekko session destroyed ({:.3f} ms)",
-                   elapsed_ms());
+                   guard.ElapsedMs());
   }
   if (g_manager.simulated_peer_session)
   {
     NOTICE_LOG_FMT(CORE, "Shutdown lifecycle: destroying simulated Gekko peer ({:.3f} ms)",
-                   elapsed_ms());
+                   guard.ElapsedMs());
     gekko_destroy(&g_manager.simulated_peer_session);
     g_manager.simulated_peer_session = nullptr;
     NOTICE_LOG_FMT(CORE, "Shutdown lifecycle: simulated Gekko peer destroyed ({:.3f} ms)",
-                   elapsed_ms());
+                   guard.ElapsedMs());
   }
   if (g_manager.native_adapter_active)
   {
     NOTICE_LOG_FMT(CORE, "Shutdown lifecycle: stopping rollback datagrams ({:.3f} ms)",
-                   elapsed_ms());
+                   guard.ElapsedMs());
     Common::ENet::StopRollbackDatagrams();
     g_manager.native_adapter_active = false;
     NOTICE_LOG_FMT(CORE, "Shutdown lifecycle: rollback datagrams stopped ({:.3f} ms)",
-                   elapsed_ms());
+                   guard.ElapsedMs());
   }
   ResetSimulatedLink();
   g_manager.pending_events.clear();
@@ -3239,13 +3284,14 @@ void StopGekkoSession()
   g_manager.visible_frame_pacing_pending = false;
   g_manager.deferred_visible_follows_rollback = false;
   g_manager.throttle_reference_before_load.reset();
+  std::optional<StorageMarks> marks;
   if (g_manager.ring)
   {
     NOTICE_LOG_FMT(CORE, "Shutdown lifecycle: resetting rollback snapshot ring ({:.3f} ms)",
-                   elapsed_ms());
-    g_manager.ring->Reset(Core::System::GetInstance());
+                   guard.ElapsedMs());
+    marks = g_manager.ring->Reset(system, confirmed_key);
     NOTICE_LOG_FMT(CORE, "Shutdown lifecycle: rollback snapshot ring reset ({:.3f} ms)",
-                   elapsed_ms());
+                   guard.ElapsedMs());
   }
   g_manager.ring.reset();
   g_manager.track_host_memory_writes.store(false, std::memory_order_release);
@@ -3266,8 +3312,41 @@ void StopGekkoSession()
     g_manager.unthrottled_previous_vsync.reset();
   }
   if (had_session)
-    NOTICE_LOG_FMT(CORE, "GekkoNet: Session stopped ({:.3f} ms shutdown)", elapsed_ms());
-  NOTICE_LOG_FMT(CORE, "Shutdown lifecycle: StopGekkoSession completed ({:.3f} ms)", elapsed_ms());
+    NOTICE_LOG_FMT(CORE, "GekkoNet: Session stopped ({:.3f} ms shutdown)", guard.ElapsedMs());
+  return marks;
+}
+
+static void PrepareForNewGekkoSession()
+{
+  // Usually the previous session has already shut down. An active session can also
+  // be replaced without resetting the emulator.
+  auto& system = Core::System::GetInstance();
+  const GekkoSessionTeardownGuard guard(system, "PrepareForNewGekkoSession");
+
+  // A replacement session inherits the live machine, including its storage and open files.
+  if (TearDownGekkoSessionLocked(system, guard))
+    StopStorageTracking(system, {});
+}
+
+void ShutdownGekkoSession()
+{
+  auto& system = Core::System::GetInstance();
+  const GekkoSessionTeardownGuard guard(system, "ShutdownGekkoSession");
+
+  const auto marks = TearDownGekkoSessionLocked(system, guard);
+  if (!marks)
+    return;  // A repeated shutdown must preserve the pending marks.
+
+  if (std::ranges::none_of(*marks, [](const auto& mark) { return mark.has_value(); }))
+  {
+    StopStorageTracking(system, {});
+    return;
+  }
+
+  // Keep journaling until the CPU loop exits.
+  if (Core::IsRunning(system))
+    system.GetCPU().Break();
+  g_manager.shutdown_marks = *marks;
 }
 
 static void ApplyDebugCStickPattern(GCPadStatus* status, u64 frame)
@@ -3853,14 +3932,6 @@ static void AddSnapshotPhases(SnapshotPhaseTimings* total, const SnapshotPhaseTi
   total->jit_blocks_invalidated += sample.jit_blocks_invalidated;
   total->dirty_marked_pages += sample.dirty_marked_pages;
   total->dirty_changed_pages += sample.dirty_changed_pages;
-}
-
-// Native GekkoNet uses frame -1 for the snapshot immediately before frame 0. SnapshotRing uses
-// -1 as its empty-slot sentinel, so offset every Gekko frame by one without changing what Orca
-// saves or restores.
-static s64 SnapshotFrameKey(int gekko_frame)
-{
-  return static_cast<s64>(gekko_frame) + 1;
 }
 
 static void RecordPumpTime(std::chrono::steady_clock::time_point start)

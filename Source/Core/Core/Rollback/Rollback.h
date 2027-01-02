@@ -227,8 +227,8 @@ public:
   std::optional<StorageMarks> StorageMarksForFrame(s64 frame) const;
   const SnapshotPhaseTimings& GetLastSaveTimings() const { return m_last_save_timings; }
   const SnapshotPhaseTimings& GetLastLoadTimings() const { return m_last_load_timings; }
-  // Forgets every snapshot and stops storage tracking. Call while emulation is still running.
-  void Reset(Core::System& system);
+  // Release snapshots while the CPU is paused. Keep journaling until the CPU exits.
+  [[nodiscard]] StorageMarks Reset(Core::System& system, s64 confirmed_frame);
   // Keyframes for mid-game joins. Capture writes what Save would into `image`; call it from the
   // frame-boundary hook. Set `stop_journal` to stop tracking when there is no ring to undo to.
   // LoadImage requires the storage contents to already match the incoming frame.
@@ -283,6 +283,7 @@ private:
 
   Slot* Find(s64 frame);
   const Slot* Find(s64 frame) const;
+  StorageMarks GetConfirmedStorageMarks(s64 confirmed_frame) const;
   // Empties a slot; its dirty-page history merges into the previous snapshot.
   void Forget(Slot* slot);
   // Whether saves use dirty-page tracking; decided, and tracking armed, at the first save.

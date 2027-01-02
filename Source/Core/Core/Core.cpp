@@ -292,10 +292,10 @@ void Stop(Core::System& system)  // - Hammertime!
     }
   }
 
-  // StopGekkoSession disarms dirty-page tracking and clears JIT blocks.  It must run while the
+  // ShutdownGekkoSession disarms dirty-page tracking and clears JIT blocks.  It must run while the
   // core still reports Running so CPUThreadGuard can pause the CPU before touching live JIT code.
   NOTICE_LOG_FMT(CORE, "Shutdown lifecycle: stopping Gekko session before Stopping state");
-  Rollback::StopGekkoSession();
+  Rollback::ShutdownGekkoSession();
   NOTICE_LOG_FMT(CORE, "Shutdown lifecycle: Gekko session stopped");
 
   {
@@ -680,10 +680,18 @@ static void EmuThread(Core::System& system, std::unique_ptr<BootParameters> boot
   // Initialise Wii filesystem contents.
   // This is done here after Boot and not in BootManager to ensure that we operate
   // with the correct title context since save copying requires title directories to exist.
-  Common::ScopeGuard wiifs_guard{[&boot_session_data] {
-    NOTICE_LOG_FMT(CORE, "Shutdown lifecycle: Wii filesystem cleanup started");
-    Core::CleanUpWiiFileSystemContents(boot_session_data);
-    NOTICE_LOG_FMT(CORE, "Shutdown lifecycle: Wii filesystem contents cleaned");
+  bool nand_restored = true;
+  Common::ScopeGuard wiifs_guard{[&boot_session_data, &nand_restored] {
+    if (nand_restored)
+    {
+      NOTICE_LOG_FMT(CORE, "Shutdown lifecycle: Wii filesystem cleanup started");
+      Core::CleanUpWiiFileSystemContents(boot_session_data);
+      NOTICE_LOG_FMT(CORE, "Shutdown lifecycle: Wii filesystem contents cleaned");
+    }
+    else
+    {
+      ERROR_LOG_FMT(CORE, "Skipping Wii save copy-back because NAND restoration failed");
+    }
     boot_session_data.InvokeWiiSyncCleanup();
     NOTICE_LOG_FMT(CORE, "Shutdown lifecycle: Wii sync cleanup completed");
   }};
@@ -712,6 +720,7 @@ static void EmuThread(Core::System& system, std::unique_ptr<BootParameters> boot
 
   // Become the CPU thread.
   cpu_thread_func(system, savestate_path, delete_savestate);
+  nand_restored = Rollback::FinishGekkoStorageShutdown(system);
   NOTICE_LOG_FMT(CORE, "Shutdown lifecycle: CPU execution loop returned to EmuThread");
 }
 

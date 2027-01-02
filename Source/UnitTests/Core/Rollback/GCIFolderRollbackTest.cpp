@@ -161,6 +161,37 @@ TEST_F(StorageRollbackGCIFolderTest, RewindsWriteFollowedByDirectoryDeletion)
   EXPECT_EQ(ReadByte(card, FIRST_DIRECTORY), 'T');
 }
 
+class WritableGCIFolderTest : public StorageRollbackGCIFolderTest
+{
+protected:
+  void ConfigureDevices() override
+  {
+    StorageRollbackGCIFolderTest::ConfigureDevices();
+    Config::SetCurrent(Config::SESSION_SAVE_DATA_WRITABLE, true);
+  }
+};
+
+TEST_F(WritableGCIFolderTest, StopUndoesPredictedDeletionBeforeFlushing)
+{
+  using namespace ExpansionInterface;
+  ASSERT_TRUE(Save(0));
+  Program(Card(), {FIRST_BYTE});
+  ASSERT_TRUE(Save(1));
+  Memcard::Directory empty;
+  PublishDirectory(empty);
+  ASSERT_EQ(ReadByte(Card()), ERASED);
+  ASSERT_TRUE(Save(2));
+
+  ResetRing(1);
+  auto* channel = m_system.GetExpansionInterface().GetChannel(SlotToEXIChannel(Slot::A));
+  channel->AddDevice(EXIDeviceType::None, SlotToEXIDevice(Slot::A));
+  EXPECT_FALSE(File::Exists(m_save_path + ".deleted"));
+  std::string persisted;
+  ASSERT_TRUE(File::ReadFileToString(m_save_path, persisted));
+  ASSERT_GT(persisted.size(), sizeof(Memcard::DEntry));
+  EXPECT_EQ(static_cast<u8>(persisted[sizeof(Memcard::DEntry)]), FIRST_BYTE);
+}
+
 // Exercise the folder backend directly, without booting an emulated EXI device.
 class StorageRollbackGCIBackendTest : public testing::Test
 {
