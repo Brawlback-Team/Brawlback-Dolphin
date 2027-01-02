@@ -35,6 +35,7 @@
 #ifdef HAS_LIBMGBA
 #include "Core/NetPlayServer.h"
 #endif
+#include "Core/Rollback/GekkoRollback.h"
 #include "Core/System.h"
 
 #include "DolphinQt/Config/ConfigControls/ConfigBool.h"
@@ -91,15 +92,15 @@ void GameCubePane::CreateWidgets()
   ipl_language_layout->addRow(tr("System Language:"), m_language_combo);
 
   // Device Settings
-  QGroupBox* device_box = new QGroupBox(tr("Device Settings"), this);
-  QGridLayout* device_layout = new QGridLayout(device_box);
-  device_box->setLayout(device_layout);
+  m_device_box = new QGroupBox(tr("Device Settings"), this);
+  QGridLayout* device_layout = new QGridLayout(m_device_box);
+  m_device_box->setLayout(device_layout);
 
   for (ExpansionInterface::Slot slot : GUI_SLOTS)
   {
-    m_slot_combos[slot] = new QComboBox(device_box);
+    m_slot_combos[slot] = new QComboBox(m_device_box);
     m_slot_combos[slot]->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Fixed);
-    m_slot_buttons[slot] = new NonDefaultQPushButton(tr("..."), device_box);
+    m_slot_buttons[slot] = new NonDefaultQPushButton(tr("..."), m_device_box);
     m_slot_buttons[slot]->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
   }
 
@@ -238,7 +239,7 @@ void GameCubePane::CreateWidgets()
 #endif
 
   layout->addWidget(ipl_box);
-  layout->addWidget(device_box);
+  layout->addWidget(m_device_box);
 #ifdef HAS_LIBMGBA
   layout->addWidget(gba_box);
 #endif
@@ -300,6 +301,8 @@ void GameCubePane::ConnectWidgets()
 
 void GameCubePane::OnEmulationStateChanged()
 {
+  m_device_box->setEnabled(!Rollback::IsGekkoSessionActive());
+
 #ifdef HAS_LIBMGBA
   bool gba_enabled = !NetPlay::IsNetPlayRunning();
   m_gba_bios_edit->setEnabled(gba_enabled);

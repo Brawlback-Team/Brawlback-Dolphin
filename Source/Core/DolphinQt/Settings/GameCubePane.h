@@ -18,6 +18,7 @@ class ConfigChoice;
 class ConfigText;
 class ConfigUserPath;
 class QComboBox;
+class QGroupBox;
 class QHBoxLayout;
 class QLabel;
 class QLineEdit;
@@ -65,6 +66,7 @@ private:
   ConfigBool* m_skip_main_menu;
   ConfigChoice* m_language_combo;
 
+  QGroupBox* m_device_box;
   Common::EnumMap<QPushButton*, ExpansionInterface::Slot::SP1> m_slot_buttons;
   Common::EnumMap<QComboBox*, ExpansionInterface::Slot::SP1> m_slot_combos;
 

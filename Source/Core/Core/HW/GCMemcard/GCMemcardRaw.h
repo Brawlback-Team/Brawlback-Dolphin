@@ -28,6 +28,7 @@ public:
   void ClearBlock(u32 address) override;
   void ClearAll() override;
   void DoState(PointerWrap& p) override;
+  void SetRollbackTracking(bool active) override;
 
 private:
   bool IsAddressInBounds(u32 address, u32 length) const
@@ -41,6 +42,7 @@ private:
   std::unique_ptr<u8[]> m_flush_buffer;
   std::thread m_flush_thread;
   std::mutex m_flush_mutex;
+  bool m_rollback_tracking = false;
   Common::Event m_flush_trigger;
   Common::Flag m_dirty;
   u32 m_memory_card_size;

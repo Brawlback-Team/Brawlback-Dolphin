@@ -4,13 +4,18 @@
 #pragma once
 
 #include <array>
+#include <deque>
 #include <functional>
 #include <memory>
+#include <set>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "Core/HW/EXI/EXI_Device.h"
 #include "Core/HW/GCMemcard/GCMemcard.h"
+#include "Core/HW/GCMemcard/GCMemcardDirectory.h"
+#include "Core/Rollback/StorageRollback.h"
 
 class MemoryCardBase;
 class PointerWrap;
@@ -38,7 +43,7 @@ enum class AllowMovieFolder
   No,
 };
 
-class CEXIMemoryCard : public IEXIDevice
+class CEXIMemoryCard : public IEXIDevice, public Rollback::StorageRollback
 {
 public:
   CEXIMemoryCard(Core::System& system, Slot slot, bool gci_folder,
@@ -51,6 +56,11 @@ public:
   void DoState(PointerWrap& p) override;
   void DMARead(u32 addr, u32 size) override;
   void DMAWrite(u32 addr, u32 size) override;
+  void DoRollbackStorageState(PointerWrap& p) override;
+  u64 LastRollbackMark() const override { return m_rollback_mark; }
+  void TrimRollbackHistory(u64 oldest_mark) override;
+  void StopRollbackTracking() override;
+  bool TakeRollbackError() override { return std::exchange(m_rollback_error, false); }
 
   // CoreTiming events need to be registered during boot since CoreTiming is DoState()-ed
   // before ExpansionInterface so we'll lose the save stated events if the callbacks are
@@ -63,6 +73,24 @@ public:
 
 private:
   void DoCommandState(PointerWrap& p);
+  void RewindJournal(u64 mark);
+  void JournalBeforeWrite(u32 address, u32 size);
+  struct JournalEntry
+  {
+    u64 sequence;
+    u32 address;
+    std::vector<u8> contents;
+    std::unique_ptr<GCMemcardDirectory::Undo> folder;
+  };
+  std::deque<JournalEntry> m_journal;
+  std::set<u32> m_journal_blocks;
+  u64 m_journal_next = 0;
+  u64 m_journal_floor = 0;
+  u64 m_rollback_mark = 0;
+  bool m_rollback_tracking = false;
+  bool m_rollback_error = false;
+  GCMemcardDirectory* m_folder = nullptr;
+
   void AdvanceAddress(u32 bytes);
   void SetupGciFolder(const Memcard::HeaderData& header_data);
   void SetupRawMemcard(u16 size_mb);
