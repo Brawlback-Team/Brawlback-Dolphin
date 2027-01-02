@@ -30,7 +30,7 @@ void CreateGCISave(const std::string& path)
   Memcard::DEntry entry;
   entry.m_gamecode = {'T', 'E', 'S', 'T'};
   entry.m_makercode = {'0', '1'};
-  entry.m_filename[0] = 't';
+  entry.m_filename = {'t'};
   entry.m_block_count = SAVE_BLOCK_COUNT;
   std::array<u8, SAVE_BLOCK_COUNT * Memcard::BLOCK_SIZE> data;
   data.fill(ORIGINAL_GCI_BYTE);
@@ -202,6 +202,11 @@ protected:
     ASSERT_FALSE(m_folder.empty());
     Config::SetCurrent(Config::SESSION_GCI_FOLDER_CURRENT_GAME_ONLY, false);
     ASSERT_NO_FATAL_FAILURE(CreateGCISave(m_path));
+    OpenCard();
+  }
+
+  void OpenCard()
+  {
     Memcard::HeaderData header{};
     header.m_size_mb = Memcard::MBIT_SIZE_MEMORY_CARD_59;
     m_card.emplace(m_folder + "/", Slot::A, header, 0);
@@ -252,8 +257,16 @@ protected:
               static_cast<s32>(sizeof(m_directory)));
   }
 
+  void RecreateSave()
+  {
+    const auto original = m_directory.m_dir_entries[0];
+    PublishEntry({});
+    PublishEntry(original);
+    ASSERT_EQ(m_card->Write(SAVE_START, 1, &FIRST_BYTE), 1);
+  }
+
   const std::string m_folder = File::CreateTempDir();
-  const std::string m_path = m_folder + "/test.gci";
+  const std::string m_path = m_folder + "/01-TEST-t.gci";
   std::optional<GCMemcardDirectory> m_card;
   Memcard::Directory m_directory;
 };
@@ -312,6 +325,35 @@ TEST_F(StorageRollbackGCIBackendTest, ReusingDeletedSlotDoesNotReloadDeletedSave
   ASSERT_EQ(m_card->Write(SAVE_START, 1, &FIRST_BYTE), 1);
   StopTrackingAndFlush();
   EXPECT_TRUE(File::Exists(m_path + ".deleted"));
+}
+
+TEST_F(StorageRollbackGCIBackendTest, BlockedBackupDoesNotMaskRecreatedSave)
+{
+  ASSERT_TRUE(File::CreateDir(m_path + ".deleted"));
+  ASSERT_NO_FATAL_FAILURE(RecreateSave());
+  StopTrackingAndFlush();
+  EXPECT_TRUE(File::IsDirectory(m_path + ".deleted"));
+  EXPECT_TRUE(File::IsFile(m_path + ".deleted.1"));
+  ASSERT_NO_FATAL_FAILURE(OpenCard());
+  ExpectCardByte(FIRST_BYTE);
+}
+
+TEST_F(StorageRollbackGCIBackendTest, FailedDeletionRetriesBeforeWritingReplacement)
+{
+  ASSERT_NO_FATAL_FAILURE(RecreateSave());
+  ASSERT_TRUE(File::CreateDir(m_path + ".deleted"));
+  for (int i = 1; i <= 10; ++i)
+    ASSERT_TRUE(File::CreateDir(m_path + ".deleted." + std::to_string(i)));
+  StopTrackingAndFlush();
+  ExpectDiskByte(ORIGINAL_GCI_BYTE);
+  EXPECT_FALSE(File::Exists(m_folder + "/01-TEST-t0.gci"));
+
+  ASSERT_TRUE(File::DeleteDir(m_path + ".deleted"));
+  m_card->FlushToFile();
+  EXPECT_TRUE(File::IsFile(m_path + ".deleted"));
+  ExpectDiskByte(FIRST_BYTE);
+  ASSERT_NO_FATAL_FAILURE(OpenCard());
+  ExpectCardByte(FIRST_BYTE);
 }
 
 }  // namespace

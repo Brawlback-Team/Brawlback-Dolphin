@@ -438,7 +438,7 @@ inline void GCMemcardDirectory::SyncSaves()
       // A new save can reuse this slot before disk writes resume.
       if (m_rollback_tracking && !m_saves[i].m_filename.empty())
       {
-        m_pending_deletions.push_back(std::move(m_saves[i].m_filename));
+        m_pending_deletions.push_back({std::move(m_saves[i].m_filename), m_saves[i].m_gci_header});
         m_saves[i].m_filename.clear();
       }
       m_saves[i].m_gci_header.m_gamecode = Memcard::DEntry::UNINITIALIZED_GAMECODE;
@@ -562,6 +562,30 @@ bool GCMemcardDirectory::SetUsedBlocks(int save_index)
   return true;
 }
 
+static bool ArchiveDeletedSave(const std::string& filename)
+{
+  const File::FileInfo source(filename);
+  if (!source.Exists())
+    return true;
+  if (!source.IsFile())
+    return false;
+
+  const std::string deleted_name = filename + ".deleted";
+  if (File::RenameSync(filename, deleted_name))
+    return true;
+
+  // A directory or locked backup can occupy the normal archive path.
+  if (!File::Exists(deleted_name))
+    return false;
+  for (int i = 1; i <= 10; ++i)
+  {
+    const auto alternate = fmt::format("{}.{}", deleted_name, i);
+    if (!File::Exists(alternate))
+      return File::Rename(filename, alternate);
+  }
+  return false;
+}
+
 void GCMemcardDirectory::FlushToFile()
 {
   std::unique_lock l(m_write_mutex);
@@ -571,14 +595,14 @@ void GCMemcardDirectory::FlushToFile()
   m_last_block = -1;
   m_last_block_data = {};
   const auto delete_save = [](const std::string& filename) {
-    const std::string deleted_name = filename + ".deleted";
-    if (File::Exists(deleted_name))
-      File::Delete(deleted_name);
-    File::Rename(filename, deleted_name);
+    if (ArchiveDeletedSave(filename))
+      return true;
+    Core::DisplayMessage(fmt::format("Failed to delete save at {}", filename), 10000);
+    ERROR_LOG_FMT(EXPANSIONINTERFACE, "Failed to delete save at {}", filename);
+    return false;
   };
-  for (const auto& filename : m_pending_deletions)
-    delete_save(filename);
-  m_pending_deletions.clear();
+  std::erase_if(m_pending_deletions,
+                [&](const PendingDeletion& deletion) { return delete_save(deletion.filename); });
 
   for (Memcard::GCIFile& save : m_saves)
   {
@@ -586,6 +610,13 @@ void GCMemcardDirectory::FlushToFile()
     {
       if (save.m_gci_header.m_gamecode != Memcard::DEntry::UNINITIALIZED_GAMECODE)
       {
+        // A second GCI with the same identity could be ignored when the card is reopened.
+        // Keep its data dirty until the old file has been archived.
+        if (std::ranges::any_of(m_pending_deletions, [&](const PendingDeletion& deletion) {
+              return HasSameIdentity(deletion.header, save.m_gci_header);
+            }))
+          continue;
+
         save.m_dirty = false;
         if (save.m_save_data.empty())
         {
@@ -643,8 +674,9 @@ void GCMemcardDirectory::FlushToFile()
       }
       else if (save.m_filename.length() != 0)
       {
+        if (!delete_save(save.m_filename))
+          continue;
         save.m_dirty = false;
-        delete_save(save.m_filename);
         save.m_filename.clear();
         save.m_save_data.clear();
         save.m_used_blocks.clear();
