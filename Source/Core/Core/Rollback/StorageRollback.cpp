@@ -16,7 +16,7 @@ namespace Rollback
 {
 namespace
 {
-IOS::HLE::FS::HostFileSystem* GetWiiNand(Core::System& system)
+StorageRollback* GetWiiNand(Core::System& system)
 {
   auto* ios = system.GetIOS();
   if (!ios)
@@ -69,7 +69,7 @@ StorageRestoreErrors StopStorageTracking(Core::System& system, const StorageMark
     if (auto* storage = participants[id])
     {
       storage->StopRollbackTracking(confirmed_marks[id]);
-      errors[id] = storage->TakeRollbackError();
+      errors[id] = storage->TakeRollbackError() || storage->HasRollbackRestoreFailure();
       if (errors[id])
         ERROR_LOG_FMT(CORE, "Rollback: failed to restore {} on session stop", StorageName(id));
     }

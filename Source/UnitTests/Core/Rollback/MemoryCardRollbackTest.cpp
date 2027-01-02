@@ -332,6 +332,36 @@ TEST_F(WritableRawCardTest, StopFlushesOnlyConfirmedWrites)
   EXPECT_EQ(static_cast<u8>(persisted[SECOND_SAVE_BLOCK]), ERASED);
 }
 
+TEST_F(WritableRawCardTest, FailedRestoreKeepsDiskUnchangedOnDetach)
+{
+  using namespace ExpansionInterface;
+  std::string original;
+  ASSERT_TRUE(File::ReadFileToString(m_raw_path, original));
+  const auto initial = Save(0);
+  ASSERT_TRUE(initial);
+  Program(Card(), {FIRST_BYTE});
+  ASSERT_TRUE(Save(1));
+  Program(Card(), {NEXT_BYTE});
+  ASSERT_TRUE(Save(2));
+  ASSERT_FALSE(m_ring.Has(0));
+
+  // The initial mark has expired. Retrying at the oldest retained mark would flush FIRST_BYTE.
+  auto marks = m_ring.Reset(m_system, 2);
+  marks[StorageId::GCNMemCardA] = (*initial)[StorageId::GCNMemCardA];
+  const auto errors = Rollback::StopStorageTracking(m_system, marks);
+  ASSERT_TRUE(errors[StorageId::GCNMemCardA]);
+  auto* storage = Rollback::GetStorageParticipants(m_system)[StorageId::GCNMemCardA];
+  ASSERT_NE(storage, nullptr);
+  EXPECT_FALSE(storage->TakeRollbackError());
+  EXPECT_TRUE(storage->HasRollbackRestoreFailure());
+
+  auto* channel = m_system.GetExpansionInterface().GetChannel(SlotToEXIChannel(Slot::A));
+  channel->AddDevice(EXIDeviceType::None, SlotToEXIDevice(Slot::A));
+  std::string persisted;
+  ASSERT_TRUE(File::ReadFileToString(m_raw_path, persisted));
+  EXPECT_TRUE(persisted == original) << "Detaching the card changed its on-disk contents";
+}
+
 TEST(StorageRollbackRawBackendTest, DefersDiskWritesUntilTrackingStops)
 {
   const std::string folder = File::CreateTempDir();

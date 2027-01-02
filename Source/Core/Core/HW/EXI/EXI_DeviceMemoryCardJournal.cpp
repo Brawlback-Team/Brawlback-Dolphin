@@ -40,7 +40,8 @@ void CEXIMemoryCard::JournalBeforeWrite(u32 address, u32 size)
     std::vector<u8> contents(Memcard::BLOCK_SIZE);
     if (m_memory_card->Read(start, Memcard::BLOCK_SIZE, contents.data()) != Memcard::BLOCK_SIZE)
     {
-      m_rollback_error = true;
+      // The EXI write still proceeds, so the missing original block cannot be restored.
+      RecordRestoreFailure();
       return;
     }
     m_journal.push_back({m_journal_next++, start, std::move(contents), nullptr});
@@ -77,7 +78,7 @@ void CEXIMemoryCard::RewindJournal(u64 mark)
 {
   if (!m_rollback_tracking || mark < m_journal_floor || mark > m_journal_next)
   {
-    m_rollback_error = true;
+    RecordRestoreFailure();
     return;
   }
   while (!m_journal.empty() && m_journal.back().sequence >= mark)
@@ -90,7 +91,7 @@ void CEXIMemoryCard::RewindJournal(u64 mark)
     else if (m_memory_card->Write(entry.address, static_cast<s32>(entry.contents.size()),
                                   entry.contents.data()) != static_cast<s32>(entry.contents.size()))
     {
-      m_rollback_error = true;
+      RecordRestoreFailure();
     }
     m_journal.pop_back();
   }
@@ -108,15 +109,13 @@ void CEXIMemoryCard::TrimRollbackHistory(u64 oldest_mark)
 
 void CEXIMemoryCard::StopRollbackTracking(std::optional<u64> confirmed_mark)
 {
-  if (m_rollback_tracking && confirmed_mark)
-  {
+  if (m_rollback_tracking && confirmed_mark && !HasRollbackRestoreFailure())
     RewindJournal(*confirmed_mark);
-    if (m_rollback_error)
-      return;  // Keep flushes disabled if we could not restore the confirmed card.
-  }
   if (m_folder)
     m_folder->EndInterval();
-  if (m_rollback_tracking)
+  // Always retire the journal so detach cannot retry at a different mark. Only a
+  // successfully restored card may resume flushing to disk.
+  if (m_rollback_tracking && !HasRollbackRestoreFailure())
     m_memory_card->SetRollbackTracking(false);
   m_rollback_tracking = false;
   m_journal.clear();

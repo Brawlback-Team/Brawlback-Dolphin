@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "Common/CommonTypes.h"
 #include "Common/EnumMap.h"
@@ -63,8 +64,21 @@ public:
   // A standalone snapshot capture has no unconfirmed writes, so keep the current state.
   virtual void StopRollbackTracking(std::optional<u64> confirmed_mark = std::nullopt) = 0;
 
-  // Returns and clears a pending recording or restore error.
-  virtual bool TakeRollbackError() = 0;
+  // Reporting an error during a load must never make a failed restore safe to persist.
+  bool TakeRollbackError() { return std::exchange(m_rollback_error, false); }
+  bool HasRollbackRestoreFailure() const { return m_rollback_restore_failed; }
+
+protected:
+  void RecordRollbackError() { m_rollback_error = true; }
+  void RecordRestoreFailure()
+  {
+    RecordRollbackError();
+    m_rollback_restore_failed = true;
+  }
+
+private:
+  bool m_rollback_error = false;
+  bool m_rollback_restore_failed = false;
 };
 
 using StorageParticipants = Common::EnumMap<StorageRollback*, STORAGE_IDS.back()>;

@@ -83,8 +83,6 @@ void HostFileSystem::StopRollbackTracking(std::optional<u64> confirmed_mark)
     JournalUndo(*confirmed_mark);
     // Guest execution has ended. Leave descriptors reserved until their owners close them.
   }
-  if (m_rollback_restore_failed)
-    m_journal_error = true;
   m_journal_active = false;
   m_journal_has_fst = false;
   m_journal.clear();
@@ -94,13 +92,6 @@ void HostFileSystem::TrimRollbackHistory(u64 mark)
 {
   while (!m_journal.empty() && m_journal.front().seq < mark)
     m_journal.pop_front();
-}
-
-void HostFileSystem::RecordRestoreFailure()
-{
-  m_journal_error = true;
-  // A load consumes the immediate error, but shutdown still needs to skip NAND copy-back.
-  m_rollback_restore_failed = true;
 }
 
 void HostFileSystem::JournalUndo(u64 mark)
@@ -259,7 +250,7 @@ bool HostFileSystem::JournalRemoved(const std::string& host_path)
     if (!CollectTree(File::ScanDirectoryTree(host_path, true), &entry.removed_paths,
                      &entry.removed_contents))
     {
-      m_journal_error = true;
+      RecordRollbackError();
       return false;
     }
   }
@@ -269,7 +260,7 @@ bool HostFileSystem::JournalRemoved(const std::string& host_path)
     if (!File::ReadFileToString(host_path, content))
     {
       ERROR_LOG_FMT(IOS_FS, "NAND journal: could not read {}", host_path);
-      m_journal_error = true;
+      RecordRollbackError();
       return false;
     }
     entry.removed_paths.push_back(host_path);
@@ -306,7 +297,7 @@ bool HostFileSystem::JournalWritten(const std::string& host_path, File::IOFile& 
     {
       std::clearerr(handle);
       ERROR_LOG_FMT(IOS_FS, "NAND journal: could not read {} before a write", host_path);
-      m_journal_error = true;
+      RecordRollbackError();
       return false;
     }
   }
