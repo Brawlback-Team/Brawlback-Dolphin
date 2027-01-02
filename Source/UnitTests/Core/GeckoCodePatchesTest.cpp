@@ -43,6 +43,16 @@ TEST(GeckoCodePatches, WritesAndFills)
                                      {0x80002002, 0xcdef, 2}}));
 }
 
+// The real code handler only rounds the address down for four byte writes.
+TEST(GeckoCodePatches, OnlyFourByteWritesAreAligned)
+{
+  const auto patches = GetPatches({{0x02002001, 0x0001cdef}, {0x04003003, 0x60000000}});
+  ASSERT_TRUE(patches);
+  EXPECT_EQ(patches->writes, (Writes{{0x80002001, 0xcdef, 2},
+                                     {0x80002003, 0xcdef, 2},
+                                     {0x80003000, 0x60000000, 4}}));
+}
+
 TEST(GeckoCodePatches, StringSkipsItsOwnLines)
 {
   const auto patches =
@@ -82,4 +92,36 @@ TEST(GeckoCodePatches, RefusesWhatItCannotApply)
   EXPECT_FALSE(GetPatches({{0xc20f15e0, 2}, {0x60000000, 0x00000000}}));
   EXPECT_FALSE(GetPatches({{0x06001000, 9}, {0x01020304, 0x05060708}}));
   EXPECT_FALSE(GetPatches({{0xc20f15e0, 0}}));
+}
+
+// The guest has to skip the same codes as the host, so one bad code can't take the rest with it.
+TEST(GeckoCodePatches, SyncedLinesAreSplitLikeOurOwnCodes)
+{
+  std::vector<Gecko::GeckoCode> own_codes(2);
+  own_codes[0].name = "Supported";
+  own_codes[0].codes.push_back({0x046f5d58, 0x930f0008, {}});
+  own_codes[1].name = "Unsupported";
+  own_codes[1].codes.push_back({0x42000000, 0x80000000, {}});
+  const std::vector<std::pair<u32, u32>> lines = {{0x046f5d58, 0x930f0008},
+                                                  {0x42000000, 0x80000000}};
+
+  const auto codes = Gecko::GroupSyncedLines(lines, own_codes);
+  ASSERT_EQ(codes.size(), 2u);
+  EXPECT_EQ(codes, own_codes);
+  EXPECT_TRUE(codes[0].enabled && codes[1].enabled);
+  EXPECT_TRUE(Gecko::GetCodePatches(codes[0], LIST_ADDRESS));
+  EXPECT_FALSE(Gecko::GetCodePatches(codes[1], LIST_ADDRESS + 8));
+}
+
+TEST(GeckoCodePatches, SyncedLinesStayTogetherWithoutMatchingCodes)
+{
+  const std::vector<std::pair<u32, u32>> lines = {{0x04001000, 1}, {0x04002000, 2}};
+  const auto codes = Gecko::GroupSyncedLines(lines, {});
+  ASSERT_EQ(codes.size(), 1u);
+  EXPECT_TRUE(codes[0].enabled);
+  ASSERT_EQ(codes[0].codes.size(), 2u);
+  EXPECT_EQ(codes[0].codes[1].address, 0x04002000u);
+  EXPECT_EQ(codes[0].codes[1].data, 2u);
+
+  EXPECT_TRUE(Gecko::GroupSyncedLines({}, {}).empty());
 }

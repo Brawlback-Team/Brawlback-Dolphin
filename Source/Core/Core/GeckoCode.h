@@ -6,6 +6,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Common/CommonTypes.h"
@@ -82,6 +83,12 @@ struct CodePatches
 // Returns nothing if the code uses a type we can't apply ourselves. list_address is where the code's
 // first line is in the code list.
 std::optional<CodePatches> GetCodePatches(const GeckoCode& code, u32 list_address);
+
+// The host only sends the lines of its codes, not where each code starts and ends. If they're the
+// same lines as own_codes, this splits them up the same way, so that a code we can't apply gets
+// skipped on its own like it does for the host. Otherwise they all go into one code.
+std::vector<GeckoCode> GroupSyncedLines(std::span<const std::pair<u32, u32>> lines,
+                                        std::span<const GeckoCode> own_codes);
 
 size_t CountEnabledCodes();
 void SetActiveCodes(std::span<const GeckoCode> gcodes, const std::string& game_id, u16 revision);

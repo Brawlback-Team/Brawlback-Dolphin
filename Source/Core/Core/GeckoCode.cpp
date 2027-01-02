@@ -100,6 +100,37 @@ void UpdateSyncedCodes(std::span<const GeckoCode> gcodes)
   s_synced_codes.shrink_to_fit();
 }
 
+std::vector<GeckoCode> GroupSyncedLines(std::span<const std::pair<u32, u32>> lines,
+                                        std::span<const GeckoCode> own_codes)
+{
+  if (lines.empty())
+    return {};
+
+  std::vector<std::pair<u32, u32>> own_lines;
+  for (const GeckoCode& code : own_codes)
+  {
+    for (const GeckoCode::Code& line : code.codes)
+      own_lines.emplace_back(line.address, line.data);
+  }
+
+  std::vector<GeckoCode> codes;
+  if (std::ranges::equal(lines, own_lines))
+  {
+    codes.assign(own_codes.begin(), own_codes.end());
+  }
+  else
+  {
+    GeckoCode& code = codes.emplace_back();
+    code.name = "Synced Codes";
+    for (const auto& [address, data] : lines)
+      code.codes.push_back({address, data, {}});
+  }
+
+  for (GeckoCode& code : codes)
+    code.enabled = true;
+  return codes;
+}
+
 std::vector<GeckoCode> SetAndReturnActiveCodes(std::span<const GeckoCode> gcodes)
 {
   std::lock_guard lk(s_active_codes_lock);
@@ -315,7 +346,7 @@ static u32 MakeBranch(u32 from, u32 to)
 }
 
 // This is normally handled by a codehandler.bin PowerPC, but would be pretty hefty to run twice.
-// Adding a lightweight C++ handler here to only have casees for what we need.
+// Adding a lightweight C++ handler here to only have cases for what we need.
 std::optional<CodePatches> GetCodePatches(const GeckoCode& code, u32 list_address)
 {
   CodePatches patches;
@@ -334,7 +365,7 @@ std::optional<CodePatches> GetCodePatches(const GeckoCode& code, u32 list_addres
 
     case 0x02:  // Fill with two bytes
       for (u32 n = 0; n <= data >> 16; ++n)
-        patches.writes.push_back({(address & ~1u) + n * 2, data & 0xffff, 2});
+        patches.writes.push_back({address + n * 2, data & 0xffff, 2});
       break;
 
     case 0x04:  // Write four bytes
