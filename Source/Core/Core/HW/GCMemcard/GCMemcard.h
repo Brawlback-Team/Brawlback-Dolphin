@@ -88,11 +88,26 @@ struct GCMemcardAnimationFrameRGBA8
 // size of a single memory card block in bytes
 constexpr u32 BLOCK_SIZE = 0x2000;
 
-// the amount of memory card blocks in a megabit of data
-constexpr u32 MBIT_TO_BLOCKS = (1024 * 1024) / (BLOCK_SIZE * 8);
+constexpr u32 BYTES_PER_MBIT = 1024 * 1024 / 8;
+constexpr u32 MBIT_TO_BLOCKS = BYTES_PER_MBIT / BLOCK_SIZE;
 
-// number of metadata and filesystem blocks before the actual user data blocks
-constexpr u32 MC_FST_BLOCKS = 0x05;
+// Physical order on the card. The two directory and allocation table copies alternate.
+enum class SystemBlock : u32
+{
+  Header,
+  DirectoryA,
+  DirectoryB,
+  BlockAllocationTableA,
+  BlockAllocationTableB,
+  Count,
+};
+constexpr u32 MC_FST_BLOCKS = static_cast<u32>(SystemBlock::Count);
+constexpr u32 SYSTEM_AREA_SIZE = MC_FST_BLOCKS * BLOCK_SIZE;
+
+// EXI reads and page programs wrap within a sector, independently of the erase block.
+constexpr u32 SECTOR_SIZE = 512;
+constexpr u32 SECTOR_MASK = SECTOR_SIZE - 1;
+constexpr u32 PROGRAM_BUFFER_SIZE = 128;
 
 // maximum number of saves that can be stored on a single memory card
 constexpr u8 DIRLEN = 0x7F;

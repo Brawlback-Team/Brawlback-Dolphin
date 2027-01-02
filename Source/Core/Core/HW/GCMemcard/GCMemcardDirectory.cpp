@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstring>
 #include <mutex>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -15,6 +16,7 @@
 #include <fmt/format.h>
 
 #include "Common/Assert.h"
+#include "Common/BitUtils.h"
 #include "Common/ChunkFile.h"
 #include "Common/CommonPaths.h"
 #include "Common/CommonTypes.h"
@@ -297,127 +299,60 @@ GCMemcardDirectory::~GCMemcardDirectory()
 
 s32 GCMemcardDirectory::Read(u32 src_address, s32 length, u8* dest_address)
 {
-  const s32 block = src_address / Memcard::BLOCK_SIZE;
-  const u32 offset = src_address % Memcard::BLOCK_SIZE;
-  s32 extra = 0;  // used for read calls that are across multiple blocks
-
-  if (offset + length > Memcard::BLOCK_SIZE)
+  std::lock_guard lock(m_write_mutex);
+  s32 copied = 0;
+  while (copied < length)
   {
-    extra = length + offset - Memcard::BLOCK_SIZE;
-    length -= extra;
-
-    // verify that we haven't calculated a length beyond BLOCK_SIZE
-    DEBUG_ASSERT_MSG(EXPANSIONINTERFACE, (src_address + length) % Memcard::BLOCK_SIZE == 0,
-                     "Memcard directory Read Logic Error");
-  }
-
-  if (m_last_block != block)
-  {
-    switch (block)
+    const u32 offset = src_address % Memcard::BLOCK_SIZE;
+    const std::span<const u8> block = GetBlock(src_address / Memcard::BLOCK_SIZE, false);
+    if (block.empty())
     {
-    case 0:
-      m_last_block = block;
-      m_last_block_address = (u8*)&m_hdr;
+      memset(dest_address + copied, 0xff, length - copied);
       break;
-    case 1:
-      m_last_block = -1;
-      m_last_block_address = (u8*)&m_dir1;
-      break;
-    case 2:
-      m_last_block = -1;
-      m_last_block_address = (u8*)&m_dir2;
-      break;
-    case 3:
-      m_last_block = block;
-      m_last_block_address = (u8*)&m_bat1;
-      break;
-    case 4:
-      m_last_block = block;
-      m_last_block_address = (u8*)&m_bat2;
-      break;
-    default:
-      m_last_block = SaveAreaRW(block);
-
-      if (m_last_block == -1)
-      {
-        memset(dest_address, 0xFF, length);
-        return 0;
-      }
     }
+    const auto source = block.subspan(offset);
+    const s32 count = std::min(length - copied, static_cast<s32>(source.size()));
+    std::ranges::copy(source.first(count), dest_address + copied);
+    src_address += count;
+    copied += count;
   }
-
-  memcpy(dest_address, m_last_block_address + offset, length);
-  if (extra)
-    extra = Read(src_address + length, extra, dest_address + length);
-  return length + extra;
+  return copied;
 }
 
 s32 GCMemcardDirectory::Write(u32 dest_address, s32 length, const u8* src_address)
 {
-  std::unique_lock l(m_write_mutex);
-  if (length != 0x80)
-    INFO_LOG_FMT(EXPANSIONINTERFACE, "Writing to {:#x}. Length: {:#x}", dest_address, length);
-  const s32 block = dest_address / Memcard::BLOCK_SIZE;
-  const u32 offset = dest_address % Memcard::BLOCK_SIZE;
-  s32 extra = 0;  // used for write calls that are across multiple blocks
-
-  if (offset + length > Memcard::BLOCK_SIZE)
+  std::lock_guard lock(m_write_mutex);
+  s32 written = 0;
+  while (written < length)
   {
-    extra = length + offset - Memcard::BLOCK_SIZE;
-    length -= extra;
-
-    // verify that we haven't calculated a length beyond BLOCK_SIZE
-    DEBUG_ASSERT_MSG(EXPANSIONINTERFACE, (dest_address + length) % Memcard::BLOCK_SIZE == 0,
-                     "Memcard directory Write Logic Error");
-  }
-  if (m_last_block != block)
-  {
-    switch (block)
+    const u32 block = dest_address / Memcard::BLOCK_SIZE;
+    const u32 offset = dest_address % Memcard::BLOCK_SIZE;
+    const auto data = GetBlock(block, true);
+    if (data.empty())
     {
-    case 0:
-      m_last_block = block;
-      m_last_block_address = (u8*)&m_hdr;
-      break;
-    case 1:
-    case 2:
+      PanicAlertFmtT("Report: GCIFolder Writing to unallocated block {0:#x}", block);
+      exit(0);
+    }
+
+    const auto destination = data.subspan(offset);
+    const s32 count = std::min(length - written, static_cast<s32>(destination.size()));
+    std::ranges::copy_n(src_address + written, count, destination.begin());
+    const auto which = static_cast<Memcard::SystemBlock>(block);
+    if (which == Memcard::SystemBlock::DirectoryA || which == Memcard::SystemBlock::DirectoryB)
     {
-      m_last_block = -1;
-      s32 bytes_written = 0;
-      while (length > 0)
-      {
-        const s32 to_write = std::min<s32>(Memcard::DENTRY_SIZE, length);
-        bytes_written +=
-            DirectoryWrite(dest_address + bytes_written, to_write, src_address + bytes_written);
-        length -= to_write;
-      }
-      return bytes_written;
+      // The last 64 bytes hold the update counter and checksums. Publish the directory
+      // even when a transfer starts in the last file entry and crosses into this trailer.
+      if (offset + count > Memcard::DIRLEN * Memcard::DENTRY_SIZE)
+        SyncSaves();
     }
-    case 3:
-      m_last_block = block;
-      m_last_block_address = (u8*)&m_bat1;
-      break;
-    case 4:
-      m_last_block = block;
-      m_last_block_address = (u8*)&m_bat2;
-      break;
-    default:
-      m_last_block = SaveAreaRW(block, true);
-      if (m_last_block == -1)
-      {
-        PanicAlertFmtT("Report: GCIFolder Writing to unallocated block {0:#x}", block);
-        exit(0);
-      }
+    else if (offset + count == data.size())
+    {
+      m_flush_trigger.Set();
     }
+    dest_address += count;
+    written += count;
   }
-
-  memcpy(m_last_block_address + offset, src_address, length);
-
-  l.unlock();
-  if (extra)
-    extra = Write(dest_address + length, extra, src_address + length);
-  if (offset + length == Memcard::BLOCK_SIZE)
-    m_flush_trigger.Set();
-  return length + extra;
+  return written;
 }
 
 void GCMemcardDirectory::ClearBlock(u32 address)
@@ -428,40 +363,14 @@ void GCMemcardDirectory::ClearBlock(u32 address)
     return;
   }
 
-  const u32 block = address / Memcard::BLOCK_SIZE;
-  INFO_LOG_FMT(EXPANSIONINTERFACE, "Clearing block {}", block);
-  switch (block)
-  {
-  case 0:
-    m_last_block = block;
-    m_last_block_address = (u8*)&m_hdr;
-    break;
-  case 1:
-    m_last_block = -1;
-    m_last_block_address = (u8*)&m_dir1;
-    break;
-  case 2:
-    m_last_block = -1;
-    m_last_block_address = (u8*)&m_dir2;
-    break;
-  case 3:
-    m_last_block = block;
-    m_last_block_address = (u8*)&m_bat1;
-    break;
-  case 4:
-    m_last_block = block;
-    m_last_block_address = (u8*)&m_bat2;
-    break;
-  default:
-    m_last_block = SaveAreaRW(block, true);
-    if (m_last_block == -1)
-      return;
-  }
-  std::memset(m_last_block_address, 0xFF, Memcard::BLOCK_SIZE);
+  std::lock_guard lock(m_write_mutex);
+  std::ranges::fill(GetBlock(address / Memcard::BLOCK_SIZE, true), 0xFF);
 }
 
 inline void GCMemcardDirectory::SyncSaves()
 {
+  m_last_block = -1;
+  m_last_block_data = {};
   Memcard::Directory* current = &m_dir2;
 
   if (m_dir1.m_update_counter > m_dir2.m_update_counter)
@@ -524,8 +433,28 @@ inline void GCMemcardDirectory::SyncSaves()
     }
   }
 }
-inline s32 GCMemcardDirectory::SaveAreaRW(u32 block, bool writing)
+std::span<u8> GCMemcardDirectory::GetBlock(u32 block, bool writing)
 {
+  switch (static_cast<Memcard::SystemBlock>(block))
+  {
+  case Memcard::SystemBlock::Header:
+    return Common::AsWritableU8Span(m_hdr);
+  case Memcard::SystemBlock::DirectoryA:
+    return Common::AsWritableU8Span(m_dir1);
+  case Memcard::SystemBlock::DirectoryB:
+    return Common::AsWritableU8Span(m_dir2);
+  case Memcard::SystemBlock::BlockAllocationTableA:
+    return Common::AsWritableU8Span(m_bat1);
+  case Memcard::SystemBlock::BlockAllocationTableB:
+    return Common::AsWritableU8Span(m_bat2);
+  default:
+    break;
+  }
+
+  // A cached read cannot skip marking the save dirty on the next write.
+  if (!writing && m_last_block == static_cast<s32>(block))
+    return m_last_block_data;
+
   for (u16 i = 0; i < m_saves.size(); ++i)
   {
     if (m_saves[i].m_gci_header.m_gamecode != Memcard::DEntry::UNINITIALIZED_GAMECODE)
@@ -557,36 +486,15 @@ inline s32 GCMemcardDirectory::SaveAreaRW(u32 block, bool writing)
         {
           PanicAlertFmt("Block index ({0}) is larger than the number of available blocks ({1})",
                         idx, m_saves[i].m_save_data.size());
-          return -1;
+          return {};
         }
         m_last_block = block;
-        m_last_block_address = m_saves[i].m_save_data[idx].m_block.data();
-        return m_last_block;
+        m_last_block_data = m_saves[i].m_save_data[idx].m_block;
+        return m_last_block_data;
       }
     }
   }
-  return -1;
-}
-
-s32 GCMemcardDirectory::DirectoryWrite(u32 dest_address, u32 length, const u8* src_address)
-{
-  const u32 block = dest_address / Memcard::BLOCK_SIZE;
-  const u32 offset = dest_address % Memcard::BLOCK_SIZE;
-  Memcard::Directory* dest = (block == 1) ? &m_dir1 : &m_dir2;
-  const u16 Dnum = offset / Memcard::DENTRY_SIZE;
-
-  if (Dnum == Memcard::DIRLEN)
-  {
-    // first 58 bytes should always be 0xff
-    // needed to update the update ctr, checksums
-    // could check for writes to the 6 important bytes but doubtful that it improves performance
-    // noticeably
-    memcpy((u8*)(dest) + offset, src_address, length);
-    SyncSaves();
-  }
-  else
-    memcpy((u8*)(dest) + offset, src_address, length);
-  return length;
+  return {};
 }
 
 bool GCMemcardDirectory::SetUsedBlocks(int save_index)
@@ -626,6 +534,8 @@ bool GCMemcardDirectory::SetUsedBlocks(int save_index)
 void GCMemcardDirectory::FlushToFile()
 {
   std::unique_lock l(m_write_mutex);
+  m_last_block = -1;
+  m_last_block_data = {};
   Memcard::DEntry invalid;
   for (Memcard::GCIFile& save : m_saves)
   {
@@ -715,10 +625,12 @@ void GCMemcardDirectory::FlushToFile()
     }
   }
 #if _WRITE_MC_HEADER
-  u8 mc[BLOCK_SIZE * MC_FST_BLOCKS];
-  Read(0, BLOCK_SIZE * MC_FST_BLOCKS, mc);
   File::IOFile hdrfile(m_save_directory + MC_HDR, "wb");
-  hdrfile.WriteBytes(mc, BLOCK_SIZE * MC_FST_BLOCKS);
+  for (u32 block = 0; block < Memcard::MC_FST_BLOCKS; ++block)
+  {
+    const auto data = GetBlock(block, false);
+    hdrfile.WriteBytes(data.data(), data.size());
+  }
 #endif
 }
 
@@ -726,7 +638,7 @@ void GCMemcardDirectory::DoState(PointerWrap& p)
 {
   std::unique_lock l(m_write_mutex);
   m_last_block = -1;
-  m_last_block_address = nullptr;
+  m_last_block_data = {};
   p.Do(m_save_directory);
   p.Do(m_hdr);
   p.Do(m_dir1);

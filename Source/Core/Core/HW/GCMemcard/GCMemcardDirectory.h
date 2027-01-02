@@ -4,6 +4,7 @@
 #pragma once
 
 #include <mutex>
+#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -43,15 +44,14 @@ public:
 
 private:
   bool LoadGCI(Memcard::GCIFile gci);
-  inline s32 SaveAreaRW(u32 block, bool writing = false);
-  // s32 DirectoryRead(u32 offset, u32 length, u8* dest_address);
-  s32 DirectoryWrite(u32 dest_address, u32 length, const u8* src_address);
+  // Returns a full block or an empty span if the block is unavailable.
+  std::span<u8> GetBlock(u32 block, bool writing);
   inline void SyncSaves();
   bool SetUsedBlocks(int save_index);
 
   u32 m_game_id;
   s32 m_last_block;
-  u8* m_last_block_address;
+  std::span<u8> m_last_block_data;
 
   Memcard::Header m_hdr;
   Memcard::Directory m_dir1;
