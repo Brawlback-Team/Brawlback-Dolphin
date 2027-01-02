@@ -642,6 +642,8 @@ struct GekkoManager
   bool video_diagnostic_dumped = false;
   FrameBoundary frame_boundary = FrameBoundary::VIPreSIPoll;
   std::atomic<bool> vi_boundary_pending{false};
+  // Only the CPU thread uses this, so it doesn't need to be atomic.
+  bool disc_loader_running = false;
   std::atomic<bool> precise_vi_tail{false};
   std::atomic<bool> precise_vi_guard_requested{false};
   bool late_vi_guard = false;
@@ -5354,8 +5356,15 @@ void SignalVIBoundary(FrameBoundary boundary)
   if (g_manager.active.load(std::memory_order_acquire) && g_manager.frame_boundary == boundary)
   {
     g_manager.precise_vi_tail.store(false, std::memory_order_release);
+    if (g_manager.disc_loader_running)
+      return;
     g_manager.vi_boundary_pending.store(true, std::memory_order_release);
   }
+}
+
+void SetDiscLoaderRunning(bool running)
+{
+  g_manager.disc_loader_running = running;
 }
 
 bool IsVIBoundaryPending()

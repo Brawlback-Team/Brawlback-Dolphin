@@ -12,6 +12,7 @@
 #include "Common/Logging/Log.h"
 #include "Common/MsgHandler.h"
 #include "Common/NandPaths.h"
+#include "Common/ScopeGuard.h"
 #include "Common/SettingsHandler.h"
 
 #include "Core/Boot/Boot.h"
@@ -34,6 +35,7 @@
 #include "Core/IOS/Uids.h"
 #include "Core/PowerPC/MMU.h"
 #include "Core/PowerPC/PowerPC.h"
+#include "Core/Rollback/GekkoRollback.h"
 #include "Core/System.h"
 
 #include "DiscIO/Enums.h"
@@ -166,6 +168,9 @@ bool CBoot::RunApploader(Core::System& system, const Core::CPUThreadGuard& guard
   const bool resume_branch_watch = branch_watch.GetRecordingActive();
   if (system.IsBranchWatchIgnoreApploader())
     branch_watch.SetRecordingActive(guard, false);
+
+  Rollback::SetDiscLoaderRunning(true);
+  Common::ScopeGuard disc_loader_guard([] { Rollback::SetDiscLoaderRunning(false); });
 
   // Call iAppLoaderEntry.
   DEBUG_LOG_FMT(BOOT, "Call iAppLoaderEntry");
