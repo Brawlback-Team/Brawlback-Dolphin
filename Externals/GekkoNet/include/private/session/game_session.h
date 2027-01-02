@@ -49,6 +49,9 @@ namespace Gekko {
 
         i32 LastReceivedFrame(i32 player) override { return _sync.GetLastReceivedFrom(player); }
 
+        // Brawlback: use the same confirmation boundary for storage and replay checksums.
+        i32 LastConfirmedFrame() override;
+
         void NetworkPoll() override;
 
         bool StartRecording(bool save_initial_state, bool disable_compression) override;

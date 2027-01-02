@@ -122,7 +122,10 @@ void RecordHostMemoryWrite(Core::System& system, std::string_view source, u32 ad
 bool StartGekkoSession(const std::string& game_name, u32 session_id, int players, int local_player,
                        const std::vector<std::string>& player_endpoints, int local_delay,
                        int prediction_window, const GekkoSessionOptions& options);
-void StopGekkoSession();
+void ShutdownGekkoSession();
+// Called on the emulation thread after the CPU loop, before Wii save cleanup.
+// Returns false if Wii save copy-back must be skipped.
+bool FinishGekkoStorageShutdown(Core::System& system);
 bool IsGekkoSessionActive();
 // The Wii U adapter port we're reading the local player from. nullopt outside a session, or if they
 // don't use the adapter.

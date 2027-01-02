@@ -7,6 +7,7 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -59,8 +60,7 @@ public:
   void DoRollbackStorageState(PointerWrap& p) override;
   u64 LastRollbackMark() const override { return m_rollback_mark; }
   void TrimRollbackHistory(u64 oldest_mark) override;
-  void StopRollbackTracking() override;
-  bool TakeRollbackError() override { return std::exchange(m_rollback_error, false); }
+  void StopRollbackTracking(std::optional<u64> confirmed_mark) override;
 
   // CoreTiming events need to be registered during boot since CoreTiming is DoState()-ed
   // before ExpansionInterface so we'll lose the save stated events if the callbacks are
@@ -88,7 +88,6 @@ private:
   u64 m_journal_floor = 0;
   u64 m_rollback_mark = 0;
   bool m_rollback_tracking = false;
-  bool m_rollback_error = false;
   GCMemcardDirectory* m_folder = nullptr;
 
   void AdvanceAddress(u32 bytes);

@@ -128,6 +128,12 @@ int gekko_last_received_frame(GekkoSession* session, int player)
     return session->LastReceivedFrame(player);
 }
 
+// Brawlback: query before destroying the session, without polling for new inputs.
+int gekko_last_confirmed_frame(GekkoSession* session)
+{
+    return session->LastConfirmedFrame();
+}
+
 void gekko_set_stress_interval(GekkoSession* session, unsigned int interval)
 {
     session->SetStressInterval(interval);

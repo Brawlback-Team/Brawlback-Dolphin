@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "Common/CommonTypes.h"
 #include "Common/EnumMap.h"
@@ -59,20 +60,39 @@ public:
   // initial position and keeps all history, including for a newly loaded keyframe.
   virtual void TrimRollbackHistory(u64 oldest_mark) = 0;
 
-  // Stop recording changes and discard the journal without undoing any changes.
-  virtual void StopRollbackTracking() = 0;
+  // On session stop, undo writes after the confirmed mark before allowing disk flushes.
+  // A standalone snapshot capture has no unconfirmed writes, so keep the current state.
+  virtual void StopRollbackTracking(std::optional<u64> confirmed_mark = std::nullopt) = 0;
 
-  // Returns and clears a pending recording or restore error.
-  virtual bool TakeRollbackError() = 0;
+  // Reporting an error during a load must never make a failed restore safe to persist.
+  bool TakeRollbackError() { return std::exchange(m_rollback_error, false); }
+  bool HasRollbackRestoreFailure() const { return m_rollback_restore_failed; }
+
+protected:
+  void RecordRollbackError() { m_rollback_error = true; }
+  void RecordRestoreFailure()
+  {
+    RecordRollbackError();
+    m_rollback_restore_failed = true;
+  }
+
+private:
+  bool m_rollback_error = false;
+  bool m_rollback_restore_failed = false;
 };
 
 using StorageParticipants = Common::EnumMap<StorageRollback*, STORAGE_IDS.back()>;
 // An absent participant has no mark, even when another participant is at position zero.
 using StorageMarks = Common::EnumMap<std::optional<u64>, STORAGE_IDS.back()>;
+using StorageRestoreErrors = Common::EnumMap<bool, STORAGE_IDS.back()>;
+
+bool HasWiiNandRestoreFailure(Core::System& system);
 
 // Borrowed pointers, valid while the current devices remain installed. Do not retain across
 // DoState or device changes.
 StorageParticipants GetStorageParticipants(Core::System& system);
+// Apply saved marks after guest execution ends. Empty marks keep the live storage state.
+StorageRestoreErrors StopStorageTracking(Core::System& system, const StorageMarks& confirmed_marks);
 StorageMarks GetStorageMarks(const StorageParticipants& participants);
 std::string_view StorageName(StorageId id);
 std::string FormatStorageMarks(const StorageMarks& marks);

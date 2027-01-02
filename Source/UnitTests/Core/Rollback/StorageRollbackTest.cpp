@@ -24,6 +24,7 @@
 #include "Core/IOS/FS/HostBackend/FS.h"
 #include "Core/IOS/IOS.h"
 #include "Core/PowerPC/PowerPC.h"
+#include "Core/Rollback/GekkoRollback.h"
 #include "Core/Rollback/Rollback.h"
 #include "Core/Rollback/StorageRollback.h"
 #include "Core/System.h"
@@ -138,6 +139,22 @@ TEST_F(StorageRollbackFileSystemTest, RemovesFilesCreatedAfterSnapshot)
 
 class StorageRollbackTest : public StorageRollbackTestBase
 {
+protected:
+  void PrepareMissingNandFile()
+  {
+    ASSERT_EQ(m_fs->CreateFile(0, 0, "/tmp/restore", 0, MODES), ResultCode::Success);
+    ASSERT_TRUE(Save(0));
+    {
+      auto file = m_fs->OpenFile(0, 0, "/tmp/restore", Mode::ReadWrite);
+      ASSERT_TRUE(file);
+      constexpr u8 byte = 1;
+      ASSERT_TRUE(file->Write(&byte, 1));
+    }
+
+    // Simulate a host file disappearing before the journal can restore its original size.
+    const auto& root = static_cast<HostFileSystem*>(m_fs)->HostRoot();
+    ASSERT_TRUE(File::Rename(root + "/tmp/restore", root + "/tmp/moved"));
+  }
 };
 
 TEST_F(StorageRollbackTest, DistinguishesInitialMarkFromAbsentCard)
@@ -146,6 +163,95 @@ TEST_F(StorageRollbackTest, DistinguishesInitialMarkFromAbsentCard)
   ASSERT_TRUE(initial);
   EXPECT_EQ((*initial)[StorageId::WiiNand], 0u);
   EXPECT_FALSE((*initial)[StorageId::GCNMemCardA]);
+}
+
+TEST_F(StorageRollbackTest, StopKeepsConfirmedNandDataAndUndoesOpenFileWrites)
+{
+  ASSERT_TRUE(Save(0));
+  ASSERT_EQ(m_fs->CreateFile(0, 0, "/tmp/kept", 0, MODES), ResultCode::Success);
+  auto file = m_fs->OpenFile(0, 0, "/tmp/kept", Mode::ReadWrite);
+  ASSERT_TRUE(file);
+  constexpr u8 confirmed = 0x42;
+  ASSERT_TRUE(file->Write(&confirmed, 1));
+  ASSERT_TRUE(Save(1));
+
+  ASSERT_TRUE(file->Seek(0, SeekMode::Set));
+  constexpr std::array<u8, 2> predicted{1, 2};
+  ASSERT_TRUE(file->Write(predicted.data(), predicted.size()));
+  ASSERT_TRUE(Save(2));
+  ASSERT_FALSE(m_ring.Has(0));
+  // An open file created in the unfinished frame must not be recreated during shutdown.
+  ASSERT_EQ(m_fs->CreateFile(0, 0, "/tmp/late", 0, MODES), ResultCode::Success);
+  auto late = m_fs->OpenFile(0, 0, "/tmp/late", Mode::ReadWrite);
+  ASSERT_TRUE(late);
+  const auto marks = m_ring.Reset(m_system, 1);
+  // Writes before the CPU loop returns are still journaled.
+  ASSERT_TRUE(late->Write(&confirmed, 1));
+  Rollback::StopStorageTracking(m_system, marks);
+
+  EXPECT_FALSE(m_fs->GetMetadata(0, 0, "/tmp/late"));
+  EXPECT_FALSE(late->GetStatus());
+  EXPECT_FALSE(file->GetStatus());
+  auto restored_file = m_fs->OpenFile(0, 0, "/tmp/kept", Mode::Read);
+  ASSERT_TRUE(restored_file);
+  EXPECT_FALSE(file->GetStatus());
+  EXPECT_FALSE(late->GetStatus());
+  const auto status = restored_file->GetStatus();
+  ASSERT_TRUE(status);
+  EXPECT_EQ(status->size, 1u);
+  EXPECT_EQ(status->offset, 0u);
+  u8 restored = 0;
+  ASSERT_TRUE(restored_file->Read(&restored, 1));
+  EXPECT_EQ(restored, confirmed);
+}
+
+TEST_F(StorageRollbackTest, ShutdownReportsFailedNandRestore)
+{
+  ASSERT_NO_FATAL_FAILURE(PrepareMissingNandFile());
+  const auto errors = Rollback::StopStorageTracking(m_system, m_ring.Reset(m_system, 0));
+  EXPECT_TRUE(errors[StorageId::WiiNand]);
+  EXPECT_FALSE(errors[StorageId::GCNMemCardA]);
+  EXPECT_FALSE(errors[StorageId::GCNMemCardB]);
+}
+
+TEST_F(StorageRollbackTest, FailedNandRestoreSurvivesSessionReplacement)
+{
+  ASSERT_NO_FATAL_FAILURE(PrepareMissingNandFile());
+  ASSERT_FALSE(Load(0));
+  auto& nand = *static_cast<HostFileSystem*>(m_fs);
+  EXPECT_FALSE(nand.TakeRollbackError());  // Load already reported the immediate error.
+
+  // Replacing a session releases tracking without rewinding the live NAND.
+  const auto marks = m_ring.Reset(m_system, 0);
+  ASSERT_TRUE(marks[StorageId::WiiNand]);
+  const auto errors = Rollback::StopStorageTracking(m_system, {});
+  EXPECT_TRUE(errors[StorageId::WiiNand]);
+  EXPECT_FALSE(Rollback::FinishGekkoStorageShutdown(m_system));
+
+  const auto& root = nand.HostRoot();
+  ASSERT_TRUE(File::Rename(root + "/tmp/moved", root + "/tmp/restore"));
+  ASSERT_TRUE(Save(0));
+  const auto next_errors = Rollback::StopStorageTracking(m_system, m_ring.Reset(m_system, 0));
+  EXPECT_TRUE(next_errors[StorageId::WiiNand]);
+
+  HostFileSystem fresh_nand(ProfilePath() + "/fresh-nand");
+  EXPECT_FALSE(fresh_nand.HasRollbackRestoreFailure());
+}
+
+TEST_F(StorageRollbackTest, ShutdownRestoresDirectoryWithoutReopeningFile)
+{
+  ASSERT_EQ(m_fs->CreateDirectory(0, 0, "/tmp/prior", 0, MODES), ResultCode::Success);
+  ASSERT_TRUE(Save(0));
+  ASSERT_EQ(m_fs->Delete(0, 0, "/tmp/prior"), ResultCode::Success);
+  ASSERT_EQ(m_fs->CreateFile(0, 0, "/tmp/prior", 0, MODES), ResultCode::Success);
+  auto file = m_fs->OpenFile(0, 0, "/tmp/prior", Mode::ReadWrite);
+  ASSERT_TRUE(file);
+  ResetRing(0);
+  const auto meta = m_fs->GetMetadata(0, 0, "/tmp/prior");
+  ASSERT_TRUE(meta);
+  EXPECT_FALSE(meta->is_file);
+  EXPECT_FALSE(file->GetStatus());
+  EXPECT_EQ(m_fs->Close(file->Release()), ResultCode::Success);
 }
 
 TEST_F(StorageRollbackTest, RewindsOldestRetainedSnapshotAndDiscardsFuture)

@@ -12,6 +12,7 @@
 #include "Core/Config/SessionSettings.h"
 #include "Core/CoreTiming.h"
 #include "Core/HW/GCMemcard/GCMemcardRaw.h"
+#include "Core/HW/GCPad.h"
 #include "Core/Rollback/GekkoRollback.h"
 #include "Core/Rollback/Rollback.h"
 #include "Core/Rollback/StorageRollback.h"
@@ -46,7 +47,7 @@ TEST_F(StorageRollbackMemoryCardTest, LocksEXIDevicesDuringMatch)
   options.stress_test = true;
   options.native_stress = true;
   ASSERT_TRUE(Rollback::StartGekkoSession("Card test", 1, 1, 1, {}, 0, 3, options));
-  Common::ScopeGuard stop_session([] { Rollback::StopGekkoSession(); });
+  Common::ScopeGuard stop_session([] { Rollback::ShutdownGekkoSession(); });
 
   const auto before = timing.GetScheduledEventsSummary();
   exi.ChangeDevice(Slot::A, EXIDeviceType::None, CoreTiming::FromThread::CPU);
@@ -124,6 +125,74 @@ TEST_F(StorageRollbackMemoryCardTest, RestoresCommandInProgress)
   card->SetCS(0);
   EXPECT_EQ(ReadByte(card), FIRST_BYTE);
   EXPECT_EQ(ReadByte(card, SAVE_START + 1), EXTRA_BYTE);
+}
+
+TEST_F(StorageRollbackMemoryCardTest, StopBeforeFirstConfirmationRestoresBothCards)
+{
+  auto* a = Card(Slot::A);
+  auto* b = Card(Slot::B);
+  const u8 before_a = ReadByte(a);
+  const u8 before_b = ReadByte(b);
+  ASSERT_TRUE(Save(0));
+  Program(a, {FIRST_BYTE});
+  Program(b, {NEXT_BYTE});
+  ASSERT_TRUE(Save(1));
+  Program(a, {EXTRA_BYTE});
+
+  // Snapshot key zero is Gekko's pre-frame snapshot. A zero journal mark is valid too.
+  ResetRing(0);
+  EXPECT_EQ(ReadByte(a), before_a);
+  EXPECT_EQ(ReadByte(b), before_b);
+}
+
+TEST_F(StorageRollbackMemoryCardTest, RestartPreservesLiveCardWrites)
+{
+  Pad::Initialize();
+  Common::ScopeGuard shutdown_pad([] { Pad::Shutdown(); });
+  Rollback::GekkoSessionOptions options;
+  options.stress_test = true;
+  options.native_stress = true;
+  ASSERT_TRUE(Rollback::StartGekkoSession("Card test", 1, 1, 1, {}, 0, 3, options));
+  Common::ScopeGuard finish_storage([&] { Rollback::FinishGekkoStorageShutdown(m_system); });
+  Common::ScopeGuard stop_session([] { Rollback::ShutdownGekkoSession(); });
+  m_system.GetPPCState().npc = 0x80000004;
+  Rollback::SignalVIBoundary(options.frame_boundary);
+  Rollback::RunPendingVIBoundary(m_system);
+  Program(Card(), {FIRST_BYTE});
+
+  ASSERT_TRUE(Rollback::StartGekkoSession("Card test", 2, 1, 1, {}, 0, 3, options));
+  EXPECT_EQ(ReadByte(Card()), FIRST_BYTE);
+}
+
+TEST_F(StorageRollbackMemoryCardTest, SessionStopDiscardsTheUnfinishedFrame)
+{
+  // Drive the actual session and VI boundary without a network or physical controller.
+  Pad::Initialize();
+  Common::ScopeGuard shutdown_pad([] { Pad::Shutdown(); });
+  Rollback::GekkoSessionOptions options;
+  options.stress_test = true;
+  options.native_stress = true;
+  ASSERT_TRUE(Rollback::StartGekkoSession("Card test", 1, 1, 1, {}, 0, 3, options));
+  Common::ScopeGuard finish_storage([&] { Rollback::FinishGekkoStorageShutdown(m_system); });
+  Common::ScopeGuard stop_session([] { Rollback::ShutdownGekkoSession(); });
+  m_system.GetPPCState().npc = 0x80000004;
+  Rollback::SignalVIBoundary(options.frame_boundary);
+  Rollback::RunPendingVIBoundary(m_system);
+  Program(Card(), {FIRST_BYTE});
+  Rollback::SignalVIBoundary(options.frame_boundary);
+  Rollback::RunPendingVIBoundary(m_system);
+  Program(Card(), {NEXT_BYTE});
+  ASSERT_EQ(ReadByte(Card()), NEXT_BYTE);
+
+  stop_session.Exit();
+  EXPECT_EQ(ReadByte(Card()), NEXT_BYTE);
+  Program(Card(), {EXTRA_BYTE});
+  Rollback::ShutdownGekkoSession();  // A second stop must preserve the original marks.
+  EXPECT_FALSE(Rollback::StartGekkoSession("Card test", 2, 1, 1, {}, 0, 3, options));
+  finish_storage.Exit();
+  EXPECT_EQ(ReadByte(Card()), FIRST_BYTE);
+  ASSERT_TRUE(Rollback::StartGekkoSession("Card test", 2, 1, 1, {}, 0, 3, options));
+  Rollback::ShutdownGekkoSession();
 }
 
 TEST_F(StorageRollbackMemoryCardTest, RestoresErasedBlock)
@@ -231,6 +300,66 @@ TEST_F(StorageRollbackGameCubeTest, RewindsCardWithoutWiiNand)
 TEST_F(StorageRollbackGameCubeTest, ReadOnlySessionPreservesRawCard)
 {
   CheckReadOnlySave(m_raw_path);
+}
+
+class WritableRawCardTest : public StorageRollbackGameCubeTest
+{
+protected:
+  void ConfigureDevices() override
+  {
+    StorageRollbackGameCubeTest::ConfigureDevices();
+    Config::SetCurrent(Config::SESSION_SAVE_DATA_WRITABLE, true);
+  }
+};
+
+TEST_F(WritableRawCardTest, StopFlushesOnlyConfirmedWrites)
+{
+  using namespace ExpansionInterface;
+  ASSERT_TRUE(Save(0));
+  Program(Card(), {FIRST_BYTE});
+  ASSERT_TRUE(Save(1));
+  Program(Card(), {NEXT_BYTE});
+  ASSERT_TRUE(Save(2));
+  Program(Card(), {EXTRA_BYTE}, SECOND_SAVE_BLOCK);
+
+  ResetRing(1);
+  auto* channel = m_system.GetExpansionInterface().GetChannel(SlotToEXIChannel(Slot::A));
+  channel->AddDevice(EXIDeviceType::None, SlotToEXIDevice(Slot::A));
+  std::string persisted;
+  ASSERT_TRUE(File::ReadFileToString(m_raw_path, persisted));
+  ASSERT_GT(persisted.size(), SECOND_SAVE_BLOCK);
+  EXPECT_EQ(static_cast<u8>(persisted[SAVE_START]), FIRST_BYTE);
+  EXPECT_EQ(static_cast<u8>(persisted[SECOND_SAVE_BLOCK]), ERASED);
+}
+
+TEST_F(WritableRawCardTest, FailedRestoreKeepsDiskUnchangedOnDetach)
+{
+  using namespace ExpansionInterface;
+  std::string original;
+  ASSERT_TRUE(File::ReadFileToString(m_raw_path, original));
+  const auto initial = Save(0);
+  ASSERT_TRUE(initial);
+  Program(Card(), {FIRST_BYTE});
+  ASSERT_TRUE(Save(1));
+  Program(Card(), {NEXT_BYTE});
+  ASSERT_TRUE(Save(2));
+  ASSERT_FALSE(m_ring.Has(0));
+
+  // The initial mark has expired. Retrying at the oldest retained mark would flush FIRST_BYTE.
+  auto marks = m_ring.Reset(m_system, 2);
+  marks[StorageId::GCNMemCardA] = (*initial)[StorageId::GCNMemCardA];
+  const auto errors = Rollback::StopStorageTracking(m_system, marks);
+  ASSERT_TRUE(errors[StorageId::GCNMemCardA]);
+  auto* storage = Rollback::GetStorageParticipants(m_system)[StorageId::GCNMemCardA];
+  ASSERT_NE(storage, nullptr);
+  EXPECT_FALSE(storage->TakeRollbackError());
+  EXPECT_TRUE(storage->HasRollbackRestoreFailure());
+
+  auto* channel = m_system.GetExpansionInterface().GetChannel(SlotToEXIChannel(Slot::A));
+  channel->AddDevice(EXIDeviceType::None, SlotToEXIDevice(Slot::A));
+  std::string persisted;
+  ASSERT_TRUE(File::ReadFileToString(m_raw_path, persisted));
+  EXPECT_TRUE(persisted == original) << "Detaching the card changed its on-disk contents";
 }
 
 TEST(StorageRollbackRawBackendTest, DefersDiskWritesUntilTrackingStops)

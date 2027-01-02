@@ -23,6 +23,7 @@ struct GekkoSession {
     // Brawlback: diagnostic frame counters and stress session pacing.
     virtual i32 CurrentFrame() { return 0; }
     virtual i32 LastReceivedFrame(i32 player) { return -1; }
+    virtual i32 LastConfirmedFrame() { return -1; }
     virtual void SetStressInterval(u32 interval) {}
     virtual void NetworkPoll() {}
     virtual bool StartRecording(bool save_initial_state, bool disable_compression) { return false; }

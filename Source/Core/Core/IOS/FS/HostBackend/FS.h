@@ -12,7 +12,6 @@
 #include <source_location>
 #include <string>
 #include <string_view>
-#include <utility>
 #include <vector>
 
 #include "Common/CommonTypes.h"
@@ -72,8 +71,7 @@ public:
   void DoRollbackStorageState(PointerWrap& p) override;
   u64 LastRollbackMark() const override { return m_journal_mark; }
   void TrimRollbackHistory(u64 mark) override;
-  void StopRollbackTracking() override;
-  bool TakeRollbackError() override { return std::exchange(m_journal_error, false); }
+  void StopRollbackTracking(std::optional<u64> confirmed_mark) override;
 
   // Orca drop-in: the NAND's host folder, and re-reading the FST after its files were replaced
   // with a keyframe's (no handle may be open on them: load the keyframe's state next).
@@ -204,7 +202,6 @@ private:
 
   bool m_journal_active = false;
   bool m_journal_has_fst = false;  // the FST was journaled since the last mark or undo
-  bool m_journal_error = false;
   u64 m_journal_next_seq = 0;
   u64 m_journal_mark = 0;
   std::deque<JournalEntry> m_journal;

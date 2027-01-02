@@ -273,6 +273,9 @@ GEKKONET_API int gekko_current_frame(GekkoSession* session);
 
 GEKKONET_API int gekko_last_received_frame(GekkoSession* session, int player);
 
+// Brawlback: last frame with settled inputs, excluding pending corrections. -1 before frame 0.
+GEKKONET_API int gekko_last_confirmed_frame(GekkoSession* session);
+
 GEKKONET_API void gekko_set_stress_interval(GekkoSession* session, unsigned int interval);
 
 // starts recording the confirmed inputs of a session. replay sessions cannot record.

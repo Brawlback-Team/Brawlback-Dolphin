@@ -393,7 +393,12 @@ void Gekko::GameSession::RecordConfirmedChecksums()
         return;
     }
 
-    // a saved frame is final once its inputs are confirmed and no rollback is pending before it.
+    _replay.RecordChecksums(_storage, LastConfirmedFrame());
+}
+
+// Brawlback: a saved frame is final once its inputs are confirmed and no correction is pending.
+i32 Gekko::GameSession::LastConfirmedFrame()
+{
     Frame up_to = std::min(GetConfirmedFrame(), _sync.GetCurrentFrame() - 1);
 
     const Frame incorrect = _sync.GetMinIncorrectFrame();
@@ -401,7 +406,7 @@ void Gekko::GameSession::RecordConfirmedChecksums()
         up_to = std::min(up_to, incorrect - 1);
     }
 
-    _replay.RecordChecksums(_storage, up_to);
+    return up_to;
 }
 
 void Gekko::GameSession::RecordInitialState()

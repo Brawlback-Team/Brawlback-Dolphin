@@ -3225,7 +3225,7 @@ bool NetPlayClient::StopGame()
   InvokeStop();
 
   NOTICE_LOG_FMT(NETPLAY, "Shutdown lifecycle: NetPlayClient stopping Gekko session");
-  Rollback::StopGekkoSession();
+  Rollback::ShutdownGekkoSession();
   NOTICE_LOG_FMT(NETPLAY, "Shutdown lifecycle: NetPlayClient stopped Gekko session");
 
   NOTICE_LOG_FMT(NETPLAY, "Shutdown lifecycle: disabling NetPlay emulation hooks");

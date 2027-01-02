@@ -67,8 +67,10 @@ protected:
     Program(Card(), {FIRST_BYTE});
     EXPECT_EQ(ReadByte(Card()), FIRST_BYTE);
 
-    // Leave the write live and destroy the card after the ring releases it.
-    m_ring.Reset(m_system);
+    // Confirm the write so only the read-only setting prevents it from reaching disk.
+    ASSERT_TRUE(Save(1));
+    ResetRing(1);
+    ASSERT_EQ(ReadByte(Card()), FIRST_BYTE);
     auto* channel = m_system.GetExpansionInterface().GetChannel(SlotToEXIChannel(Slot::A));
     channel->AddDevice(EXIDeviceType::None, SlotToEXIDevice(Slot::A));
 

@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <utility>
 
 #include "Common/ChunkFile.h"
 #include "Common/FileUtil.h"
@@ -48,12 +49,11 @@ bool CollectTree(const File::FSTEntry& entry, std::vector<std::string>* paths,
   return ok;
 }
 
-void RemoveHostPath(const std::string& host_path)
+bool RemoveHostPath(const std::string& host_path)
 {
   if (File::IsDirectory(host_path))
-    File::DeleteDirRecursively(host_path);
-  else if (File::Exists(host_path))
-    File::Delete(host_path);
+    return File::DeleteDirRecursively(host_path);
+  return !File::Exists(host_path) || File::Delete(host_path);
 }
 }  // namespace
 
@@ -73,8 +73,16 @@ u64 HostFileSystem::JournalMark()
   return m_journal_mark;
 }
 
-void HostFileSystem::StopRollbackTracking()
+void HostFileSystem::StopRollbackTracking(std::optional<u64> confirmed_mark)
 {
+  std::lock_guard lock(m_handles_mutex);
+  if (m_journal_active && confirmed_mark && *confirmed_mark < m_journal_next_seq)
+  {
+    // Flush buffered writes before undoing them so a later close cannot reapply them.
+    CloseHostFiles();
+    JournalUndo(*confirmed_mark);
+    // Guest execution has ended. Leave descriptors reserved until their owners close them.
+  }
   m_journal_active = false;
   m_journal_has_fst = false;
   m_journal.clear();
@@ -133,7 +141,7 @@ void HostFileSystem::JournalAbortTransaction(const JournalCheckpoint& checkpoint
     m_root_entry = *checkpoint.root_fst;
     m_redirect_fst = *checkpoint.redirect_fst;
     if (!SaveFst())
-      m_journal_error = true;
+      RecordRestoreFailure();
   }
   ReopenHostFiles();
 }
@@ -146,24 +154,26 @@ void HostFileSystem::UndoJournalEntry(const JournalEntry& entry)
     m_root_entry = entry.root_fst;
     m_redirect_fst = entry.redirect_fst;
     if (!SaveFst())
-      m_journal_error = true;
+      RecordRestoreFailure();
     break;
 
   case JournalEntry::Kind::Created:
-    RemoveHostPath(entry.host_path);
+    if (!RemoveHostPath(entry.host_path))
+      RecordRestoreFailure();
     break;
 
   case JournalEntry::Kind::Removed:
-    RemoveHostPath(entry.host_path);
+    if (!RemoveHostPath(entry.host_path))
+      RecordRestoreFailure();
     for (std::size_t i = 0; i < entry.removed_paths.size(); ++i)
     {
       const std::string& path = entry.removed_paths[i];
       const bool ok = path.ends_with('/') ? File::CreateDir(path.substr(0, path.size() - 1)) :
                                             File::WriteStringToFile(path, entry.removed_contents[i]);
       if (!ok)
-        {
+      {
         ERROR_LOG_FMT(IOS_FS, "NAND journal: could not restore {}", path);
-        m_journal_error = true;
+        RecordRestoreFailure();
       }
     }
     break;
@@ -183,7 +193,7 @@ void HostFileSystem::UndoJournalEntry(const JournalEntry& entry)
     if (!ok)
     {
       ERROR_LOG_FMT(IOS_FS, "NAND journal: could not undo a write to {}", entry.host_path);
-      m_journal_error = true;
+      RecordRestoreFailure();
     }
     break;
   }
@@ -195,7 +205,7 @@ void HostFileSystem::UndoJournalEntry(const JournalEntry& entry)
     {
       ERROR_LOG_FMT(IOS_FS, "NAND journal: could not rename {} back to {}", entry.new_host_path,
                     entry.host_path);
-      m_journal_error = true;
+      RecordRestoreFailure();
     }
     break;
   }
@@ -240,7 +250,7 @@ bool HostFileSystem::JournalRemoved(const std::string& host_path)
     if (!CollectTree(File::ScanDirectoryTree(host_path, true), &entry.removed_paths,
                      &entry.removed_contents))
     {
-      m_journal_error = true;
+      RecordRollbackError();
       return false;
     }
   }
@@ -250,7 +260,7 @@ bool HostFileSystem::JournalRemoved(const std::string& host_path)
     if (!File::ReadFileToString(host_path, content))
     {
       ERROR_LOG_FMT(IOS_FS, "NAND journal: could not read {}", host_path);
-      m_journal_error = true;
+      RecordRollbackError();
       return false;
     }
     entry.removed_paths.push_back(host_path);
@@ -287,7 +297,7 @@ bool HostFileSystem::JournalWritten(const std::string& host_path, File::IOFile& 
     {
       std::clearerr(handle);
       ERROR_LOG_FMT(IOS_FS, "NAND journal: could not read {} before a write", host_path);
-      m_journal_error = true;
+      RecordRollbackError();
       return false;
     }
   }

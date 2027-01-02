@@ -88,7 +88,12 @@ private:
   Memcard::BlockAlloc m_bat1;
   Memcard::BlockAlloc m_bat2;
   std::vector<Memcard::GCIFile> m_saves;
-  std::vector<std::string> m_pending_deletions;
+  struct PendingDeletion
+  {
+    std::string filename;
+    Memcard::DEntry header;
+  };
+  std::vector<PendingDeletion> m_pending_deletions;
 
   std::string m_save_directory;
   Common::Event m_flush_trigger;
