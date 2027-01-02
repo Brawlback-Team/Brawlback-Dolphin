@@ -17,6 +17,7 @@ add_library(core
   Boot/ElfTypes.h
   BootManager.cpp
   BootManager.h
+  BrawlLaunchers.h
   CheatCodes.h
   CheatGeneration.cpp
   CheatGeneration.h
